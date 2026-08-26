@@ -1,13 +1,32 @@
 <?php
+// 1. नेपालको समय (Nepal Time Zone) सेट गर्ने
+date_default_timezone_set('Asia/Kathmandu');
+
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 include_once __DIR__ . '/../db.php';
 
-// Error/Success messages for popups
 $admin_login_error = "";
 $user_login_error = "";
 $user_signup_error = "";
+
+// Handle AJAX Request to Mark Notifications as Read & Set Count to 0
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'mark_notifications_read') {
+    header('Content-Type: application/json');
+    if (isset($_SESSION['user_id'])) {
+        $uid = intval($_SESSION['user_id']);
+        $stmt = $conn->prepare("UPDATE notifications SET is_read = 1 WHERE user_id = ? AND is_read = 0");
+        if ($stmt) {
+            $stmt->bind_param("i", $uid);
+            $stmt->execute();
+            echo json_encode(['status' => 'success']);
+            exit();
+        }
+    }
+    echo json_encode(['status' => 'error']);
+    exit();
+}
 
 // 1. Handle Admin Quick Login
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['popup_admin_login'])) {
@@ -104,7 +123,7 @@ if (isset($_SESSION['user_id'])) {
     }
 }
 
-// Fetch Dynamic Announcement Bar message (where user_id is NULL)
+// Fetch Dynamic Announcement Bar message
 $announcement_message = "";
 $ann_res = $conn->query("SELECT message FROM notifications WHERE user_id IS NULL ORDER BY id DESC LIMIT 1");
 if ($ann_res && $ann_res->num_rows > 0) {
@@ -123,7 +142,7 @@ if ($current_user) {
     if ($notif_q) {
         while ($n = $notif_q->fetch_assoc()) {
             $user_notifications[] = $n;
-            if (isset($n['is_read']) && $n['is_read'] == 0) {
+            if (isset($n['is_read']) && intval($n['is_read']) === 0) {
                 $unread_count++;
             }
         }
@@ -159,9 +178,9 @@ $current_script = basename($_SERVER['PHP_SELF']);
         </div>
     </div>
 
-    <!-- Luxury VIP Navigation Bar -->
-    <header style="background: rgba(7, 7, 7, 0.95); border-bottom: 1px solid rgba(212, 175, 55, 0.2); position: sticky; top: 0; z-index: 1000; backdrop-filter: blur(12px); box-shadow: 0 10px 30px rgba(0,0,0,0.8);">
-        <nav class="navbar" style="display: flex; justify-content: space-between; align-items: center; padding: 16px 35px; max-width: 1400px; margin: 0 auto;">
+    <!-- Luxury VIP Navigation Bar (Overflow visible हटाइएको ताकि ड्रपडाउन नबाधिओस्) -->
+    <header style="background: rgba(7, 7, 7, 0.95); border-bottom: 1px solid rgba(212, 175, 55, 0.2); position: sticky; top: 0; z-index: 1000; backdrop-filter: blur(12px); box-shadow: 0 10px 30px rgba(0,0,0,0.8); overflow: visible !important;">
+        <nav class="navbar" style="display: flex; justify-content: space-between; align-items: center; padding: 16px 35px; max-width: 1400px; margin: 0 auto; overflow: visible !important;">
             
             <div style="display: flex; align-items: center; gap: 12px;">
                 <a href="index.php" class="brand-logo" style="text-decoration: none; font-size: 22px; font-weight: 800; color: #fff; display: flex; align-items: center; gap: 10px; font-family: 'Cinzel', serif; letter-spacing: 1px;">
@@ -194,31 +213,32 @@ $current_script = basename($_SERVER['PHP_SELF']);
                 <?php endif; ?>
             </ul>
 
-            <div class="user-nav-actions" style="display: flex; align-items: center; gap: 14px;">
+            <div class="user-nav-actions" style="display: flex; align-items: center; gap: 14px; overflow: visible !important;">
                 <?php if ($current_user): ?>
                     <!-- Notification Bell Icon with Dropdown -->
-                    <div style="position: relative;">
+                    <div style="position: relative; overflow: visible !important;">
                         <button type="button" onclick="toggleNotifDropdown()" style="width: 40px; height: 40px; border-radius: 50%; background: #1a1a1a; border: 1px solid rgba(212,175,55,0.3); color: #d4af37; display: flex; align-items: center; justify-content: center; cursor: pointer; position: relative;">
                             <i class="fa-solid fa-bell"></i>
-                            <?php if ($unread_count > 0): ?>
-                                <span style="position: absolute; top: -4px; right: -4px; background: #ff5252; color: #fff; font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 50%; border: 2px solid #000;"><?= $unread_count ?></span>
-                            <?php endif; ?>
+                            <span id="notifBadge" style="position: absolute; top: -4px; right: -4px; background: #ff5252; color: #fff; font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 50%; border: 2px solid #000; display: <?= ($unread_count > 0) ? 'inline-block' : 'none' ?>;"><?= $unread_count ?></span>
                         </button>
 
-                        <!-- Dropdown Box -->
-                        <div id="notifDropdown" style="display: none; position: absolute; right: 0; top: 50px; width: 320px; background: #121212; border: 1px solid rgba(212,175,55,0.3); border-radius: 12px; box-shadow: 0 10px 25px rgba(0,0,0,0.8); z-index: 10002; overflow: hidden;">
+                        <!-- Dropdown Box - अब पूर्ण रूपमा देखिनेछ -->
+                        <div id="notifDropdown" style="display: none; position: absolute; right: 0; top: 50px; width: 320px; background: #121212; border: 1px solid rgba(212,175,55,0.3); border-radius: 12px; box-shadow: 0 10px 25px rgba(0,0,0,0.9); z-index: 999999; overflow: hidden;">
                             <div style="padding: 12px 16px; border-bottom: 1px solid rgba(255,255,255,0.1); display: flex; justify-content: space-between; align-items: center;">
                                 <span style="font-weight: 700; font-size: 14px; color: #fff; font-family: 'Cinzel', serif;">Notifications</span>
-                                <span style="font-size: 11px; color: #d4af37;"><?= $unread_count ?> unread</span>
+                                <span id="unreadTextCount" style="font-size: 11px; color: #d4af37;"><?= $unread_count ?> unread</span>
                             </div>
                             <div style="max-height: 300px; overflow-y: auto;">
                                 <?php if (empty($user_notifications)): ?>
                                     <div style="padding: 20px; text-align: center; color: #777; font-size: 13px;">No notifications yet.</div>
                                 <?php else: ?>
                                     <?php foreach ($user_notifications as $n): ?>
-                                        <div style="padding: 12px 16px; border-bottom: 1px solid rgba(255,255,255,0.05); background: <?= (isset($n['is_read']) && $n['is_read'] == 0) ? 'rgba(212,175,55,0.05)' : 'transparent' ?>;">
+                                        <div class="notif-item-row" style="padding: 12px 16px; border-bottom: 1px solid rgba(255,255,255,0.05); background: <?= (isset($n['is_read']) && $n['is_read'] == 0) ? 'rgba(212,175,55,0.05)' : 'transparent' ?>;">
                                             <p style="margin: 0 0 4px 0; font-size: 13px; color: #e5e5e5;"><?= htmlspecialchars($n['message']) ?></p>
-                                            <span style="font-size: 10px; color: #888;"><?= $n['created_at'] ?></span>
+                                            <span style="font-size: 10px; color: #888;">
+                                                <i class="fa-regular fa-clock"></i> 
+                                                <?= date('Y-m-d h:i A', strtotime($n['created_at'])) ?> (NPT)
+                                            </span>
                                         </div>
                                     <?php endforeach; ?>
                                 <?php endif; ?>
@@ -257,7 +277,7 @@ $current_script = basename($_SERVER['PHP_SELF']);
         </nav>
     </header>
 
-    <!-- 1. Admin Login Modal -->
+    <!-- Modals -->
     <div id="adminLoginModal" style="display: <?= !empty($admin_login_error) ? 'flex' : 'none' ?>; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 99999; align-items: center; justify-content: center; backdrop-filter: blur(8px);">
         <div style="width: 100%; max-width: 400px; background: #121212; border: 1px solid rgba(212,175,55,0.4); border-radius: 14px; padding: 30px; position: relative;">
             <button type="button" onclick="closeModal('adminLoginModal')" style="position: absolute; top: 15px; right: 15px; background: transparent; border: none; color: #aaa; font-size: 18px; cursor: pointer;"><i class="fa-solid fa-xmark"></i></button>
@@ -283,7 +303,6 @@ $current_script = basename($_SERVER['PHP_SELF']);
         </div>
     </div>
 
-    <!-- 2. Client Login Modal -->
     <div id="userLoginModal" style="display: <?= !empty($user_login_error) ? 'flex' : 'none' ?>; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 99999; align-items: center; justify-content: center; backdrop-filter: blur(8px);">
         <div style="width: 100%; max-width: 400px; background: #121212; border: 1px solid rgba(212,175,55,0.4); border-radius: 14px; padding: 30px; position: relative;">
             <button type="button" onclick="closeModal('userLoginModal')" style="position: absolute; top: 15px; right: 15px; background: transparent; border: none; color: #aaa; font-size: 18px; cursor: pointer;"><i class="fa-solid fa-xmark"></i></button>
@@ -309,7 +328,6 @@ $current_script = basename($_SERVER['PHP_SELF']);
         </div>
     </div>
 
-    <!-- 3. Client Signup Modal with Location -->
     <div id="userSignupModal" style="display: <?= !empty($user_signup_error) ? 'flex' : 'none' ?>; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 99999; align-items: center; justify-content: center; backdrop-filter: blur(8px);">
         <div style="width: 100%; max-width: 400px; background: #121212; border: 1px solid rgba(212,175,55,0.4); border-radius: 14px; padding: 30px; position: relative;">
             <button type="button" onclick="closeModal('userSignupModal')" style="position: absolute; top: 15px; right: 15px; background: transparent; border: none; color: #aaa; font-size: 18px; cursor: pointer;"><i class="fa-solid fa-xmark"></i></button>
@@ -362,16 +380,40 @@ $current_script = basename($_SERVER['PHP_SELF']);
         }
     }
 
-    // Toggle notification dropdown box
     function toggleNotifDropdown() {
         const dropdown = document.getElementById('notifDropdown');
         if (dropdown) {
             const isVisible = dropdown.style.display === 'block';
             dropdown.style.display = isVisible ? 'none' : 'block';
+
+            if (!isVisible) {
+                const badge = document.getElementById('notifBadge');
+                const unreadText = document.getElementById('unreadTextCount');
+                
+                if (badge && badge.style.display !== 'none' && parseInt(badge.innerText) > 0) {
+                    fetch('', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                        body: 'action=mark_notifications_read'
+                    })
+                    .then(response => response.json())
+                    .then(data => {
+                        if (data.status === 'success') {
+                            badge.style.display = 'none';
+                            badge.innerText = '0';
+                            if (unreadText) unreadText.innerText = '0 unread';
+                            
+                            document.querySelectorAll('.notif-item-row').forEach(row => {
+                                row.style.background = 'transparent';
+                            });
+                        }
+                    })
+                    .catch(err => console.error('Error marking notifications as read:', err));
+                }
+            }
         }
     }
 
-    // Close dropdown when clicking outside
     window.addEventListener('click', function(e) {
         const dropdown = document.getElementById('notifDropdown');
         if (dropdown && dropdown.style.display === 'block') {
@@ -381,7 +423,6 @@ $current_script = basename($_SERVER['PHP_SELF']);
         }
     });
 
-    // Geolocation script
     window.addEventListener('DOMContentLoaded', (event) => {
         const locationInput = document.getElementById('signup_location');
         if (locationInput && navigator.geolocation) {

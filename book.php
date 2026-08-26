@@ -1,3 +1,4 @@
+
 <?php
 $page_title = "Book Tickets & Select Seats";
 include 'db.php';
