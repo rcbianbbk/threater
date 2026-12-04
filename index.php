@@ -14,8 +14,6 @@ date_default_timezone_set('Asia/Kathmandu');
 $theater_timezone = new DateTimeZone('Asia/Kathmandu');
 $theater_now = new DateTimeImmutable('now', $theater_timezone);
 $theater_today = $theater_now->format('Y-m-d');
-$coming_statuses = ['coming_soon', 'coming soon', 'coming-soon', 'upcoming', 'pre_order', 'pre-order'];
-$previous_statuses = ['past', 'previous', 'previous_movie', 'archived', 'expired'];
 $movie_sections = [
     'coming_soon' => [],
     'now_showing' => [],
@@ -25,15 +23,11 @@ $movie_sections = [
 $all_movies_result = $conn->query("SELECT * FROM movies ORDER BY id DESC");
 if ($all_movies_result) {
     while ($movie = $all_movies_result->fetch_assoc()) {
-        $status = strtolower(trim((string)($movie['status'] ?? '')));
-        $release_date = trim((string)($movie['release_date'] ?? ''));
         $today_showtimes_passed = false;
 
-        if ($release_date < $theater_today && $release_date !== '') {
+        if (theaterMovieIsArchived($movie, $theater_today)) {
             $movie['_display_group'] = 'previous';
-        } elseif (in_array($status, $previous_statuses, true)) {
-            $movie['_display_group'] = 'previous';
-        } elseif (in_array($status, $coming_statuses, true) || $release_date > $theater_today) {
+        } elseif (theaterMovieIsUpcoming($movie, $theater_today)) {
             $movie['_display_group'] = 'coming_soon';
         } else {
             $showtimes = array_values(array_filter(array_map('trim', explode(',', (string)($movie['show_times'] ?? '')))));

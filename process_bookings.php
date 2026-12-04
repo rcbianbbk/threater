@@ -29,11 +29,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $theater_timezone = new DateTimeZone('Asia/Kathmandu');
     $theater_now = new DateTimeImmutable('now', $theater_timezone);
     $today = $theater_now->format('Y-m-d');
-    $movie_status = strtolower(trim((string)($movie['status'] ?? '')));
-    $is_upcoming = in_array($movie_status, ['coming_soon', 'coming soon', 'coming-soon', 'upcoming', 'pre_order', 'pre-order'], true)
-        || (!empty($movie['release_date']) && $movie['release_date'] > $today);
-    $is_archived = in_array($movie_status, ['past', 'previous', 'previous_movie', 'archived', 'expired'], true)
-        || (!empty($movie['release_date']) && $movie['release_date'] < $today);
+    $is_upcoming = theaterMovieIsUpcoming($movie, $today);
+    $is_archived = theaterMovieIsArchived($movie, $today);
     $showtimes = array_values(array_filter(array_map(
         'trim',
         explode(',', $movie['show_times'] ?: '10:30 AM, 02:00 PM, 05:30 PM, 08:45 PM')

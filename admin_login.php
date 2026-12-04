@@ -11,31 +11,25 @@ if (isset($_SESSION['admin_logged']) && $_SESSION['admin_logged'] === true) {
 $error = "";
 
 if ($_SERVER['REQUEST_METHOD'] == 'POST') {
-    $username = trim($_POST['username']);
-    $password = trim($_POST['password']);
+    $username = trim((string)($_POST['username'] ?? ''));
+    $password = (string)($_POST['password'] ?? '');
+    $admin = theaterAuthenticateAdmin($conn, $username, $password);
 
-    // Using Prepared Statements for security
-    $stmt = $conn->prepare("SELECT * FROM admins WHERE username = ?");
-    $stmt->bind_param("s", $username);
-    $stmt->execute();
-    $result = $stmt->get_result();
-
-    if ($row = $result->fetch_assoc()) {
-        // Verification: Supports both plain-text and hashed passwords
-        if ($password === $row['password'] || password_verify($password, $row['password'])) {
-            session_regenerate_id(true);
-            
-            $_SESSION['admin_logged'] = true;
-            $_SESSION['admin_user'] = $row['username'];
-            $_SESSION['admin'] = $row['username'];
-            
-            header("Location: dashboard.php");
-            exit();
+    if ($admin) {
+        session_regenerate_id(true);
+        $_SESSION['admin_logged'] = true;
+        $_SESSION['admin_user'] = $admin['username'];
+        $_SESSION['admin'] = $admin['username'];
+        if ($admin['user_id'] > 0) {
+            $_SESSION['admin_user_id'] = $admin['user_id'];
         } else {
-            $error = "Invalid password. Please try again.";
+            unset($_SESSION['admin_user_id']);
         }
+
+        header("Location: dashboard.php");
+        exit();
     } else {
-        $error = "Invalid username or account not found.";
+        $error = "Invalid admin credentials.";
     }
 }
 ?>
@@ -135,15 +129,15 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         <p>Authenticate securely to manage cinema bookings</p>
         
         <?php if($error): ?>
-            <div class="error"><?php echo $error; ?></div>
+            <div class="error"><?php echo htmlspecialchars($error, ENT_QUOTES, 'UTF-8'); ?></div>
         <?php endif; ?>
 
         <form method="POST">
             <div class="input-group">
-                <label>Username</label>
+                <label>Admin Username or Email</label>
                 <div class="input-wrapper">
                     <i class="fa-solid fa-user"></i>
-                    <input type="text" name="username" placeholder="Enter username" required>
+                    <input type="text" name="username" placeholder="Enter admin username or email" required>
                 </div>
             </div>
             <div class="input-group">

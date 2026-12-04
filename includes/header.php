@@ -34,24 +34,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['popup_admin_login']))
     $username = trim($_POST['admin_username'] ?? '');
     $password = trim($_POST['admin_password'] ?? '');
 
-    $stmt = $conn->prepare("SELECT * FROM admins WHERE username = ?");
-    if ($stmt) {
-        $stmt->bind_param("s", $username);
-        $stmt->execute();
-        $res = $stmt->get_result();
-        if ($res && $res->num_rows > 0) {
-            $admin = $res->fetch_assoc();
-            if (password_verify($password, $admin['password']) || $password === $admin['password']) {
-                $_SESSION['admin'] = $admin['username'];
-                $_SESSION['admin_id'] = $admin['id'] ?? 1;
-                header("Location: dashboard.php");
-                exit();
-            } else {
-                $admin_login_error = "Invalid admin password!";
-            }
+    $admin = theaterAuthenticateAdmin($conn, $username, $password);
+    if ($admin) {
+        session_regenerate_id(true);
+        $_SESSION['admin'] = $admin['username'];
+        $_SESSION['admin_logged'] = true;
+        $_SESSION['admin_user'] = $admin['username'];
+        if ($admin['user_id'] > 0) {
+            $_SESSION['admin_user_id'] = $admin['user_id'];
         } else {
-            $admin_login_error = "Admin username not found!";
+            unset($_SESSION['admin_user_id']);
         }
+        header("Location: dashboard.php");
+        exit();
+    } else {
+        $admin_login_error = "Invalid admin credentials.";
     }
 }
 
@@ -101,9 +98,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['popup_user_signup']))
         $user_signup_error = "Email already registered!";
     } else {
         $hashed_password = password_hash($password, PASSWORD_DEFAULT);
-        $stmt = $conn->prepare("INSERT INTO users (name, email, location, password) VALUES (?, ?, ?, ?)");
+        $username = theaterGenerateUsername($conn, $email);
+        $stmt = $conn->prepare("INSERT INTO users (name, username, email, location, password) VALUES (?, ?, ?, ?, ?)");
         if ($stmt) {
-            $stmt->bind_param("ssss", $name, $email, $location, $hashed_password);
+            $stmt->bind_param("sssss", $name, $username, $email, $location, $hashed_password);
             if ($stmt->execute()) {
                 $_SESSION['user_id'] = $stmt->insert_id;
                 $_SESSION['user_name'] = $name;
@@ -121,20 +119,24 @@ $user_avatar_initial = "";
 
 if (isset($_SESSION['user_id'])) {
     $uid = intval($_SESSION['user_id']);
-    $user_res = $conn->query("SELECT * FROM users WHERE id = $uid");
-    if ($user_res && $user_res->num_rows > 0) {
-        $current_user = $user_res->fetch_assoc();
+    $user_stmt = $conn->prepare("SELECT * FROM users WHERE id = ?");
+    $user_stmt->bind_param("i", $uid);
+    $user_stmt->execute();
+    $current_user = $user_stmt->get_result()->fetch_assoc();
+    if ($current_user) {
         $user_avatar_initial = strtoupper(substr(trim($current_user['name']), 0, 1));
     }
 }
 
 // Fetch Dynamic Announcement Bar message
 $announcement_message = "";
-$ann_res = $conn->query("SELECT message FROM notifications WHERE user_id IS NULL ORDER BY id DESC LIMIT 1");
-if ($ann_res && $ann_res->num_rows > 0) {
-    $ann_row = $ann_res->fetch_assoc();
-    $announcement_message = $ann_row['message'];
-} else {
+$ann_stmt = $conn->prepare("SELECT message FROM notifications WHERE user_id IS NULL ORDER BY id DESC LIMIT 1");
+$ann_stmt->execute();
+$ann_row = $ann_stmt->get_result()->fetch_assoc();
+if ($ann_row) {
+    $announcement_message = trim((string)($ann_row['message'] ?? ''));
+}
+if ($announcement_message === '') {
     $announcement_message = "🎬 New movies have arrived! Book your favorite seats today and enjoy a special offer.";
 }
 
@@ -143,13 +145,14 @@ $user_notifications = [];
 $unread_count = 0;
 if ($current_user) {
     $uid = intval($current_user['id']);
-    $notif_q = $conn->query("SELECT * FROM notifications WHERE user_id = $uid ORDER BY id DESC LIMIT 10");
-    if ($notif_q) {
-        while ($n = $notif_q->fetch_assoc()) {
-            $user_notifications[] = $n;
-            if (isset($n['is_read']) && intval($n['is_read']) === 0) {
-                $unread_count++;
-            }
+    $notif_stmt = $conn->prepare("SELECT * FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 10");
+    $notif_stmt->bind_param("i", $uid);
+    $notif_stmt->execute();
+    $notif_q = $notif_stmt->get_result();
+    while ($n = $notif_q->fetch_assoc()) {
+        $user_notifications[] = $n;
+        if (isset($n['is_read']) && intval($n['is_read']) === 0) {
+            $unread_count++;
         }
     }
 }

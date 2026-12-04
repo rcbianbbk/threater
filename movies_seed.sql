@@ -3,7 +3,7 @@
 SET @movie_seed_ddl = IF(
     (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'movies' AND COLUMN_NAME = 'language') = 0,
-    'ALTER TABLE movies ADD COLUMN language VARCHAR(50) DEFAULT NULL AFTER genre',
+    'ALTER TABLE movies ADD COLUMN language VARCHAR(50) DEFAULT NULL',
     'SELECT 1'
 );
 PREPARE movie_seed_stmt FROM @movie_seed_ddl;
@@ -13,7 +13,17 @@ DEALLOCATE PREPARE movie_seed_stmt;
 SET @movie_seed_ddl = IF(
     (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'movies' AND COLUMN_NAME = 'release_date') = 0,
-    'ALTER TABLE movies ADD COLUMN release_date DATE DEFAULT NULL AFTER duration',
+    'ALTER TABLE movies ADD COLUMN release_date DATE DEFAULT NULL',
+    'SELECT 1'
+);
+PREPARE movie_seed_stmt FROM @movie_seed_ddl;
+EXECUTE movie_seed_stmt;
+DEALLOCATE PREPARE movie_seed_stmt;
+
+SET @movie_seed_ddl = IF(
+    (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'movies' AND COLUMN_NAME = 'show_times') = 0,
+    'ALTER TABLE movies ADD COLUMN show_times VARCHAR(255) DEFAULT ''10:30 AM, 02:00 PM, 05:30 PM, 08:45 PM''',
     'SELECT 1'
 );
 PREPARE movie_seed_stmt FROM @movie_seed_ddl;
@@ -23,7 +33,7 @@ DEALLOCATE PREPARE movie_seed_stmt;
 SET @movie_seed_ddl = IF(
     (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'movies' AND COLUMN_NAME = 'poster_url') = 0,
-    'ALTER TABLE movies ADD COLUMN poster_url VARCHAR(500) DEFAULT NULL AFTER show_times',
+    'ALTER TABLE movies ADD COLUMN poster_url VARCHAR(500) DEFAULT NULL',
     'SELECT 1'
 );
 PREPARE movie_seed_stmt FROM @movie_seed_ddl;
@@ -33,7 +43,27 @@ DEALLOCATE PREPARE movie_seed_stmt;
 SET @movie_seed_ddl = IF(
     (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'movies' AND COLUMN_NAME = 'trailer_url') = 0,
-    'ALTER TABLE movies ADD COLUMN trailer_url VARCHAR(500) DEFAULT NULL AFTER poster_url',
+    'ALTER TABLE movies ADD COLUMN trailer_url VARCHAR(500) DEFAULT NULL',
+    'SELECT 1'
+);
+PREPARE movie_seed_stmt FROM @movie_seed_ddl;
+EXECUTE movie_seed_stmt;
+DEALLOCATE PREPARE movie_seed_stmt;
+
+SET @movie_seed_ddl = IF(
+    (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'movies' AND COLUMN_NAME = 'status') = 0,
+    'ALTER TABLE movies ADD COLUMN status VARCHAR(50) DEFAULT ''now_showing''',
+    'SELECT 1'
+);
+PREPARE movie_seed_stmt FROM @movie_seed_ddl;
+EXECUTE movie_seed_stmt;
+DEALLOCATE PREPARE movie_seed_stmt;
+
+SET @movie_seed_ddl = IF(
+    (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'movies' AND COLUMN_NAME = 'rating') = 0,
+    'ALTER TABLE movies ADD COLUMN rating DECIMAL(3,1) DEFAULT 4.5',
     'SELECT 1'
 );
 PREPARE movie_seed_stmt FROM @movie_seed_ddl;
@@ -42,6 +72,8 @@ DEALLOCATE PREPARE movie_seed_stmt;
 
 ALTER TABLE movies
     MODIFY COLUMN status VARCHAR(50) DEFAULT 'now_showing';
+ALTER TABLE movies
+    MODIFY COLUMN rating DECIMAL(3,1) DEFAULT 4.5;
 
 UPDATE movies
 SET status = 'now_showing'
@@ -62,7 +94,7 @@ CREATE TEMPORARY TABLE theater_movie_seed (
     duration INT NOT NULL,
     release_date DATE DEFAULT NULL,
     description TEXT DEFAULT NULL,
-    rating DECIMAL(2,1) DEFAULT 4.5,
+    rating DECIMAL(3,1) DEFAULT 4.5,
     price DECIMAL(10,2) DEFAULT 350.00,
     show_times VARCHAR(255) DEFAULT NULL,
     poster_url VARCHAR(500) DEFAULT NULL,

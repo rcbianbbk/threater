@@ -13,13 +13,15 @@ if (!isset($_SESSION['admin'])) {
 }
 
 // Fetch all bookings with user and movie details
-$sql = "SELECT b.*, u.name AS user_name, u.email AS user_email, m.title AS movie_title, m.price AS movie_price
-        FROM bookings b
-        JOIN users u ON b.user_id = u.id 
-        JOIN movies m ON b.movie_id = m.id 
-        ORDER BY b.id DESC";
-
-$result = $conn->query($sql);
+$bookings_stmt = $conn->prepare("
+    SELECT b.*, u.name AS user_name, u.email AS user_email, m.title AS movie_title, m.price AS movie_price
+    FROM bookings b
+    JOIN users u ON b.user_id = u.id
+    JOIN movies m ON b.movie_id = m.id
+    ORDER BY b.id DESC
+");
+$bookings_stmt->execute();
+$result = $bookings_stmt->get_result();
 
 include 'includes/header.php';
 ?>
@@ -62,6 +64,8 @@ include 'includes/header.php';
                     <?php if ($result && $result->num_rows > 0): ?>
                         <?php while ($row = $result->fetch_assoc()): 
                             $ticket_code = $row['ticket_code'] ?: ('CW-' . str_pad($row['id'], 6, '0', STR_PAD_LEFT));
+                            $booking_cancelled = theaterBookingIsCancelled($row);
+                            $booking_payment_status = ucfirst(strtolower(trim((string)($row['payment_status'] ?? 'success'))));
                         ?>
                             <tr>
                                 <td>#<?= $row['id'] ?></td>
@@ -84,8 +88,8 @@ include 'includes/header.php';
                                     </span>
                                 </td>
                                 <td>
-                                    <span class="badge-status" style="background: rgba(16,185,129,0.15); color: #34d399; border: 1px solid rgba(16,185,129,0.3);">
-                                        <?= htmlspecialchars($row['payment_status'] ?? 'Success') ?>
+                                    <span class="booking-status-badge <?= $booking_cancelled ? 'cancelled' : (in_array($booking_payment_status, ['Success', 'Verified'], true) ? 'active' : 'payment') ?>">
+                                        <?= htmlspecialchars($booking_cancelled ? 'Cancelled · Refunded' : $booking_payment_status, ENT_QUOTES, 'UTF-8') ?>
                                     </span>
                                 </td>
                                 <td style="font-size: 12px; color: var(--text-dim);"><?= date('M d, Y', strtotime($row['booking_date'])) ?></td>

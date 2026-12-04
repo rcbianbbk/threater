@@ -1,42 +1,60 @@
 <?php
-if (session_status() === PHP_SESSION_NONE) {
-    session_start();
+session_start();
+include 'db.php';
+
+if (empty($_SESSION['admin']) && !(($_SESSION['admin_logged'] ?? false) === true && !empty($_SESSION['admin_user']))) {
+    header('Location: admin_login.php');
+    exit();
 }
-include 'db.php'; // Connect to the database
 
 $error = "";
 $success = "";
+$csrf_token = $_SESSION['add_movie_csrf_token'] ?? '';
+if (!is_string($csrf_token) || strlen($csrf_token) !== 64) {
+    $csrf_token = bin2hex(random_bytes(32));
+    $_SESSION['add_movie_csrf_token'] = $csrf_token;
+}
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $title = trim($_POST['title']);
-    $genre = trim($_POST['genre']);
-    $duration = intval($_POST['duration']);
-    $price = floatval($_POST['price']);
-    $status = $_POST['status'];
-    $description = trim($_POST['description']);
-    $poster_image = trim($_POST['poster_image']);
-    $trailer_url = trim($_POST['trailer_url']);
-    
-    // Password entered by the admin
-    $admin_password = $_POST['admin_password'];
-    
-    // Admin confirmation password
-    $secret_admin_pass = "admin123"; 
+    if (!hash_equals($csrf_token, (string)($_POST['csrf_token'] ?? ''))) {
+        http_response_code(403);
+        exit('Your session expired or this request could not be verified. Reload the page and try again.');
+    }
 
-    // Verify the admin password
-    if (empty($admin_password)) {
-        $error = "Please enter the admin password to confirm.";
-    } elseif ($admin_password !== $secret_admin_pass) {
-        $error = "Incorrect admin password. The movie could not be added.";
+    $title = trim((string)($_POST['title'] ?? ''));
+    $genre = trim((string)($_POST['genre'] ?? ''));
+    $duration = filter_var($_POST['duration'] ?? null, FILTER_VALIDATE_INT);
+    $price = filter_var($_POST['price'] ?? null, FILTER_VALIDATE_FLOAT);
+    $status = trim((string)($_POST['status'] ?? ''));
+    $description = trim((string)($_POST['description'] ?? ''));
+    $poster_image = trim((string)($_POST['poster_image'] ?? ''));
+    $trailer_url = trim((string)($_POST['trailer_url'] ?? ''));
+    $show_times = trim((string)($_POST['show_times'] ?? ''));
+    $release_date = trim((string)($_POST['release_date'] ?? ''));
+    $release_date = $release_date === '' ? null : $release_date;
+
+    if ($title === '' || strlen($title) > 200 || $genre === '' || strlen($genre) > 100
+        || $duration === false || $duration < 1 || $price === false || $price < 0
+        || !in_array($status, ['now_showing', 'coming_soon'], true)
+        || !theaterIsValidReleaseDate($release_date)
+        || !theaterYouTubeVideoId($trailer_url)
+        || strlen($poster_image) > 500 || strlen($description) > 65535
+        || $show_times === '' || strlen($show_times) > 255) {
+        $error = 'Enter valid movie details and a direct YouTube trailer URL.';
     } else {
-        // Save the movie to the database
-        $sql = "INSERT INTO movies (title, genre, duration, price, status, description, poster_image, trailer_url) 
-                VALUES ('$title', '$genre', '$duration', '$price', '$status', '$description', '$poster_image', '$trailer_url')";
-        
-        if ($conn->query($sql)) {
-            $success = "Movie added successfully!";
-        } else {
-            $error = "Database error: " . $conn->error;
+        try {
+            $stmt = $conn->prepare("INSERT INTO movies (title, genre, duration, price, release_date, status, description, poster_image, trailer_url, show_times) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+            $stmt->bind_param("ssidssssss", $title, $genre, $duration, $price, $release_date, $status, $description, $poster_image, $trailer_url, $show_times);
+            if ($stmt->execute()) {
+                $success = "Movie added successfully!";
+            } else {
+                error_log('Movie creation failed: ' . $stmt->error);
+                $error = "The movie could not be saved. Please try again.";
+            }
+            $stmt->close();
+        } catch (mysqli_sql_exception $exception) {
+            error_log('Movie creation failed: ' . $exception->getMessage());
+            $error = 'The movie could not be saved. Please try again.';
         }
     }
 }
@@ -48,7 +66,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <meta charset="UTF-8">
     <title>Add New Movie - Cinema World</title>
     <!-- Add the site stylesheet and Font Awesome links here -->
-    <link rel="stylesheet" href="style.css"> 
+    <link rel="stylesheet" href="assets/css/main.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 </head>
 <body style="background: #07090e; color: #fff; font-family: sans-serif;">
@@ -59,18 +77,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         <?php if(!empty($error)): ?>
             <div style="background: rgba(239,68,68,0.2); border: 1px solid #ef4444; color: #f87171; padding: 12px; border-radius: 8px; margin-bottom: 20px;">
-                <?= $error ?>
+                <?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?>
             </div>
         <?php endif; ?>
 
         <?php if(!empty($success)): ?>
             <div style="background: rgba(16,185,129,0.2); border: 1px solid #10b981; color: #34d399; padding: 12px; border-radius: 8px; margin-bottom: 20px;">
-                <?= $success ?>
+                <?= htmlspecialchars($success, ENT_QUOTES, 'UTF-8') ?>
             </div>
         <?php endif; ?>
 
         <!-- Movie details form -->
         <form action="" method="POST">
+            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
             <div style="margin-bottom: 15px;">
                 <label style="display:block; margin-bottom:5px;">Movie Title</label>
                 <input type="text" name="title" required style="width:100%; padding:10px; background:#1e293b; border:1px solid #334155; color:#fff; border-radius:6px;">
@@ -101,21 +120,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             </div>
 
             <div style="margin-bottom: 15px;">
+                <label style="display:block; margin-bottom:5px;">Screening / Release Date</label>
+                <input type="date" name="release_date" style="width:100%; padding:10px; background:#1e293b; border:1px solid #334155; color:#fff; border-radius:6px;">
+            </div>
+
+            <div style="margin-bottom: 15px;">
+                <label style="display:block; margin-bottom:5px;">YouTube Trailer URL</label>
+                <input type="url" name="trailer_url" required placeholder="https://www.youtube.com/watch?v=XXXXXXXXXXX" style="width:100%; padding:10px; background:#1e293b; border:1px solid #334155; color:#fff; border-radius:6px;">
+            </div>
+
+            <div style="margin-bottom: 15px;">
+                <label style="display:block; margin-bottom:5px;">Show Times</label>
+                <input type="text" name="show_times" value="10:30 AM, 02:00 PM, 05:30 PM, 08:45 PM" required style="width:100%; padding:10px; background:#1e293b; border:1px solid #334155; color:#fff; border-radius:6px;">
+            </div>
+
+            <div style="margin-bottom: 15px;">
                 <label style="display:block; margin-bottom:5px;">Poster Image URL</label>
                 <input type="text" name="poster_image" placeholder="https://image-link.com" style="width:100%; padding:10px; background:#1e293b; border:1px solid #334155; color:#fff; border-radius:6px;">
             </div>
 
             <div style="margin-bottom: 15px;">
                 <label style="display:block; margin-bottom:5px;">Description</label>
-                <textarea name="rows="3" style="width:100%; padding:10px; background:#1e293b; border:1px solid #334155; color:#fff; border-radius:6px;"></textarea>
-            </div>
-
-            <!-- Admin password confirmation -->
-            <div style="margin: 20px 0; background: rgba(99,102,241,0.1); padding: 15px; border-radius: 8px; border: 1px dashed #6366f1;">
-                <label style="display:block; margin-bottom:5px; color: #818cf8; font-weight: bold;">
-                    <i class="fa-solid fa-lock"></i> Enter Admin Password to Confirm
-                </label>
-                <input type="password" name="admin_password" required placeholder="Enter admin password (e.g. admin123)" style="width:100%; padding:10px; background:#07090e; border:1px solid #6366f1; color:#fff; border-radius:6px;">
+                <textarea name="description" rows="3" style="width:100%; padding:10px; background:#1e293b; border:1px solid #334155; color:#fff; border-radius:6px;"></textarea>
             </div>
 
             <button type="submit" style="width:100%; padding: 12px; background: #6366f1; color: #fff; border:none; border-radius:6px; font-weight:bold; cursor:pointer;">

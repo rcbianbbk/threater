@@ -25,8 +25,9 @@ if (isset($_POST['signup'])) {
         $error = "Password must be at least 6 characters long.";
     } else {
         $hashed_pass = password_hash($password, PASSWORD_DEFAULT);
-        $stmt = $conn->prepare("INSERT INTO users (name, email, phone, password, is_verified) VALUES (?, ?, ?, ?, 1)");
-        $stmt->bind_param("ssss", $name, $email, $phone, $hashed_pass);
+        $username = theaterGenerateUsername($conn, $email);
+        $stmt = $conn->prepare("INSERT INTO users (name, username, email, phone, password, is_verified) VALUES (?, ?, ?, ?, ?, 1)");
+        $stmt->bind_param("sssss", $name, $username, $email, $phone, $hashed_pass);
 
         if ($stmt->execute()) {
             $_SESSION['success_msg'] = "Account successfully registered! Please sign in.";

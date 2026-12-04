@@ -104,7 +104,7 @@ include 'includes/header.php';
             <div class="alert alert-danger"><i class="fa-solid fa-triangle-exclamation"></i> <?= $err ?></div>
         <?php endif; ?>
 
-        <div style="display: grid; grid-template-columns: 280px 1fr; gap: 25px; align-items: start; @media(max-width: 768px){ grid-template-columns: 1fr; }">
+        <div class="profile-layout">
             
             <!-- Left Avatar & Stats Column -->
             <div class="glass-card" style="padding: 30px 20px; text-align: center;">

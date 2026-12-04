@@ -1033,6 +1033,7 @@ a {
     height: 280px !important;
     padding-top: 0 !important;
   }
+}
 
   .movie-group {
     min-width: 0;
@@ -1156,6 +1157,19 @@ a {
 
     .cancelled-history summary {
       padding: 13px;
+    }
+  }
+
+  .profile-layout {
+    display: grid;
+    grid-template-columns: 280px minmax(0, 1fr);
+    gap: 25px;
+    align-items: start;
+  }
+
+  @media (max-width: 768px) {
+    .profile-layout {
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 
@@ -1357,4 +1371,3 @@ a {
   #moviesGrid .movie-price-actions > div:last-child {
     width: auto;
   }
-}

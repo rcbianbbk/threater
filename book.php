@@ -17,8 +17,10 @@ if (!isset($_SESSION['user_id'])) {
 
 $user_id = intval($_SESSION['user_id']);
 $movie_id = intval($_GET['movie_id'] ?? 0);
-$movie_res = $conn->query("SELECT * FROM movies WHERE id = $movie_id");
-$movie = ($movie_res && $movie_res->num_rows > 0) ? $movie_res->fetch_assoc() : null;
+$movie_stmt = $conn->prepare("SELECT * FROM movies WHERE id = ?");
+$movie_stmt->bind_param("i", $movie_id);
+$movie_stmt->execute();
+$movie = $movie_stmt->get_result()->fetch_assoc();
 
 if (!$movie) {
     header("Location: index.php");
@@ -28,11 +30,8 @@ if (!$movie) {
 $theater_timezone = new DateTimeZone('Asia/Kathmandu');
 $theater_now = new DateTimeImmutable('now', $theater_timezone);
 $today = $theater_now->format('Y-m-d');
-$movie_status = strtolower(trim((string)($movie['status'] ?? '')));
-$is_upcoming = in_array($movie_status, ['coming_soon', 'coming soon', 'coming-soon', 'upcoming', 'pre_order', 'pre-order'], true)
-    || (!empty($movie['release_date']) && $movie['release_date'] > $today);
-$is_archived = in_array($movie_status, ['past', 'previous', 'previous_movie', 'archived', 'expired'], true)
-    || (!empty($movie['release_date']) && $movie['release_date'] < $today);
+$is_upcoming = theaterMovieIsUpcoming($movie, $today);
+$is_archived = theaterMovieIsArchived($movie, $today);
 $all_showtimes = array_values(array_filter(array_map('trim', explode(',', $movie['show_times'] ?: '10:30 AM, 02:00 PM, 05:30 PM, 08:45 PM'))));
 $available_times = $all_showtimes;
 $valid_today_showtime_found = false;

@@ -1,32 +1,58 @@
 <?php
+session_start();
 include 'db.php';
-if (session_status() === PHP_SESSION_NONE) {
-    session_start();
+
+if (empty($_SESSION['admin']) && !(($_SESSION['admin_logged'] ?? false) === true && !empty($_SESSION['admin_user']))) {
+    header('Location: admin_login.php');
+    exit();
 }
 
 $success = "";
 $error = "";
+$csrf_token = $_SESSION['add_movie_csrf_token'] ?? '';
+if (!is_string($csrf_token) || strlen($csrf_token) !== 64) {
+    $csrf_token = bin2hex(random_bytes(32));
+    $_SESSION['add_movie_csrf_token'] = $csrf_token;
+}
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $title = trim($_POST['title']);
-    $genre = trim($_POST['genre']);
-    $duration = trim($_POST['duration']);
-    $price = trim($_POST['price']);
-    $poster_url = trim($_POST['poster_url']);
-    $description = trim($_POST['description']);
-    $status = trim($_POST['status']);
+    if (!hash_equals($csrf_token, (string)($_POST['csrf_token'] ?? ''))) {
+        http_response_code(403);
+        exit('Your session expired or this request could not be verified. Reload the page and try again.');
+    }
 
-    $stmt = $conn->prepare("INSERT INTO movies (title, genre, duration, price, poster_url, description, status) VALUES (?, ?, ?, ?, ?, ?, ?)");
-    if ($stmt) {
-        $stmt->bind_param("sssdsss", $title, $genre, $duration, $price, $poster_url, $description, $status);
-        if ($stmt->execute()) {
-            $success = "Movie successfully added!";
-        } else {
-            $error = "Failed to add movie. Please try again.";
-        }
-        $stmt->close();
+    $title = trim((string)($_POST['title'] ?? ''));
+    $genre = trim((string)($_POST['genre'] ?? ''));
+    $duration = filter_var($_POST['duration'] ?? null, FILTER_VALIDATE_INT);
+    $price = filter_var($_POST['price'] ?? null, FILTER_VALIDATE_FLOAT);
+    $poster_url = trim((string)($_POST['poster_url'] ?? ''));
+    $description = trim((string)($_POST['description'] ?? ''));
+    $status = trim((string)($_POST['status'] ?? ''));
+    $trailer_url = trim((string)($_POST['trailer_url'] ?? ''));
+    $release_date = trim((string)($_POST['release_date'] ?? ''));
+    $release_date = $release_date === '' ? null : $release_date;
+
+    if ($title === '' || strlen($title) > 200 || $genre === '' || strlen($genre) > 100
+        || $duration === false || $duration < 1 || $price === false || $price < 0
+        || !in_array($status, ['Now Showing', 'Coming Soon'], true)
+        || !theaterIsValidReleaseDate($release_date) || !theaterYouTubeVideoId($trailer_url)
+        || strlen($poster_url) > 500 || strlen($description) > 65535) {
+        $error = 'Enter valid movie details and a direct YouTube trailer URL.';
     } else {
-        $error = "Database error: " . $conn->error;
+        try {
+            $stmt = $conn->prepare("INSERT INTO movies (title, genre, duration, price, release_date, poster_url, description, trailer_url, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+            $stmt->bind_param("ssidsssss", $title, $genre, $duration, $price, $release_date, $poster_url, $description, $trailer_url, $status);
+            if ($stmt->execute()) {
+                $success = "Movie successfully added!";
+            } else {
+                error_log('Movie creation failed: ' . $stmt->error);
+                $error = "Failed to add movie. Please try again.";
+            }
+            $stmt->close();
+        } catch (mysqli_sql_exception $exception) {
+            error_log('Movie creation failed: ' . $exception->getMessage());
+            $error = 'Failed to add movie. Please try again.';
+        }
     }
 }
 ?>
@@ -44,14 +70,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         <h2 style="margin-top: 0; color: #e50914; margin-bottom: 20px; font-size: 24px; font-weight: 700;"><i class="fa-solid fa-film"></i> Add New Movie</h2>
         
         <?php if($success): ?>
-            <div style="background: rgba(46, 204, 113, 0.2); color: #2ecc71; padding: 12px; border-radius: 8px; margin-bottom: 20px; font-size: 14px; font-weight: 600;"><i class="fa-solid fa-circle-check"></i> <?= $success ?></div>
+            <div style="background: rgba(46, 204, 113, 0.2); color: #2ecc71; padding: 12px; border-radius: 8px; margin-bottom: 20px; font-size: 14px; font-weight: 600;"><i class="fa-solid fa-circle-check"></i> <?= htmlspecialchars($success, ENT_QUOTES, 'UTF-8') ?></div>
         <?php endif; ?>
 
         <?php if($error): ?>
-            <div style="background: rgba(229, 9, 20, 0.2); color: #e50914; padding: 12px; border-radius: 8px; margin-bottom: 20px; font-size: 14px; font-weight: 600;"><i class="fa-solid fa-triangle-exclamation"></i> <?= $error ?></div>
+            <div style="background: rgba(229, 9, 20, 0.2); color: #e50914; padding: 12px; border-radius: 8px; margin-bottom: 20px; font-size: 14px; font-weight: 600;"><i class="fa-solid fa-triangle-exclamation"></i> <?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?></div>
         <?php endif; ?>
 
         <form method="POST">
+            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
             <div style="margin-bottom: 15px;">
                 <label style="font-size: 13px; color: #aaa; display: block; margin-bottom: 6px; font-weight: 600;">Movie Title</label>
                 <input type="text" name="title" required placeholder="e.g. Inception" style="width: 100%; padding: 11px 14px; background: #1f1f1f; border: 1px solid rgba(255,255,255,0.1); color: #fff; border-radius: 8px; outline: none; font-size: 14px;">
@@ -65,7 +92,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             <div style="display: flex; gap: 12px; margin-bottom: 15px;">
                 <div style="flex: 1;">
                     <label style="font-size: 13px; color: #aaa; display: block; margin-bottom: 6px; font-weight: 600;">Duration</label>
-                    <input type="text" name="duration" required placeholder="e.g. 148 Mins" style="width: 100%; padding: 11px 14px; background: #1f1f1f; border: 1px solid rgba(255,255,255,0.1); color: #fff; border-radius: 8px; outline: none; font-size: 14px;">
+                    <input type="number" name="duration" min="1" required placeholder="148" style="width: 100%; padding: 11px 14px; background: #1f1f1f; border: 1px solid rgba(255,255,255,0.1); color: #fff; border-radius: 8px; outline: none; font-size: 14px;">
                 </div>
                 <div style="flex: 1;">
                     <label style="font-size: 13px; color: #aaa; display: block; margin-bottom: 6px; font-weight: 600;">Price (Rs.)</label>
@@ -84,6 +111,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     <option value="Now Showing">Now Showing</option>
                     <option value="Coming Soon">Coming Soon</option>
                 </select>
+            </div>
+
+            <div style="margin-bottom: 15px;">
+                <label style="font-size: 13px; color: #aaa; display: block; margin-bottom: 6px; font-weight: 600;">Screening / Release Date</label>
+                <input type="date" name="release_date" style="width: 100%; padding: 11px 14px; background: #1f1f1f; border: 1px solid rgba(255,255,255,0.1); color: #fff; border-radius: 8px; outline: none; font-size: 14px;">
+            </div>
+
+            <div style="margin-bottom: 15px;">
+                <label style="font-size: 13px; color: #aaa; display: block; margin-bottom: 6px; font-weight: 600;">YouTube Trailer URL</label>
+                <input type="url" name="trailer_url" required placeholder="https://www.youtube.com/watch?v=XXXXXXXXXXX" style="width: 100%; padding: 11px 14px; background: #1f1f1f; border: 1px solid rgba(255,255,255,0.1); color: #fff; border-radius: 8px; outline: none; font-size: 14px;">
             </div>
 
             <div style="margin-bottom: 22px;">

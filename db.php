@@ -27,8 +27,49 @@ try {
 
 // Helper function to check if column exists
 function columnExists($conn, $table, $column) {
-    $res = $conn->query("SHOW COLUMNS FROM `$table` LIKE '$column'");
-    return $res && $res->num_rows > 0;
+    if (!preg_match('/^[A-Za-z0-9_]+$/', (string)$table)) {
+        throw new InvalidArgumentException('Invalid table name.');
+    }
+
+    $stmt = $conn->prepare("SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ? LIMIT 1");
+    if (!$stmt) {
+        throw new RuntimeException('Unable to inspect database schema.');
+    }
+    $stmt->bind_param('ss', $table, $column);
+    $stmt->execute();
+    $exists = $stmt->get_result()->num_rows > 0;
+    $stmt->close();
+    return $exists;
+}
+
+function theaterGenerateUsername($conn, $email) {
+    $local_part = strtolower((string)strstr(trim((string)$email), '@', true));
+    $base = preg_replace('/[^a-z0-9]+/', '', $local_part);
+    $base = $base !== '' ? substr($base, 0, 40) : 'member';
+    $stmt = $conn->prepare("SELECT id FROM users WHERE username = ? LIMIT 1");
+
+    for ($attempt = 0; $attempt < 5; $attempt++) {
+        $username = $base . '_' . bin2hex(random_bytes(4));
+        $stmt->bind_param('s', $username);
+        $stmt->execute();
+        if ($stmt->get_result()->num_rows === 0) {
+            $stmt->close();
+            return $username;
+        }
+    }
+
+    $stmt->close();
+    throw new RuntimeException('Unable to allocate a unique username.');
+}
+
+function theaterLogAdminAction($conn, $actor, $action, $target_user_id, $target_name, $target_email, $details = '') {
+    $stmt = $conn->prepare("INSERT INTO admin_audit_log (actor, action, target_user_id, target_name, target_email, details) VALUES (?, ?, ?, ?, ?, ?)");
+    if (!$stmt) {
+        throw new RuntimeException('Unable to prepare the admin audit record.');
+    }
+    $stmt->bind_param('ssisss', $actor, $action, $target_user_id, $target_name, $target_email, $details);
+    $stmt->execute();
+    $stmt->close();
 }
 
 function theaterShowtimeHasPassed($showtime, $now = null) {
@@ -54,6 +95,59 @@ function theaterShowtimeHasPassed($showtime, $now = null) {
     return $screening_time < $now;
 }
 
+function theaterMovieIsUpcoming($movie, $today) {
+    $release_date = trim((string)($movie['release_date'] ?? ''));
+    if ($release_date !== '') {
+        return $release_date > $today;
+    }
+
+    $status = strtolower(trim((string)($movie['status'] ?? '')));
+    return in_array($status, ['coming_soon', 'coming soon', 'coming-soon', 'upcoming', 'pre_order', 'pre-order'], true);
+}
+
+function theaterMovieIsArchived($movie, $today) {
+    $release_date = trim((string)($movie['release_date'] ?? ''));
+    $status = strtolower(trim((string)($movie['status'] ?? '')));
+    return in_array($status, ['past', 'previous', 'previous_movie', 'archived', 'expired'], true)
+        || ($release_date !== '' && $release_date < $today);
+}
+
+function theaterYouTubeVideoId($url) {
+    $parts = parse_url(trim((string)$url));
+    if (!$parts || !isset($parts['host']) || !in_array(strtolower((string)($parts['scheme'] ?? '')), ['http', 'https'], true)) {
+        return '';
+    }
+
+    $host = strtolower($parts['host']);
+    if (!in_array($host, ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtube-nocookie.com', 'www.youtube-nocookie.com', 'youtu.be'], true)) {
+        return '';
+    }
+
+    $video_id = '';
+    if ($host === 'youtu.be') {
+        $video_id = trim((string)($parts['path'] ?? ''), '/');
+    } elseif (($parts['path'] ?? '') === '/watch') {
+        parse_str($parts['query'] ?? '', $query);
+        $video_id = (string)($query['v'] ?? '');
+    } elseif (preg_match('~^/(?:embed|shorts|live)/([^/]+)~', (string)($parts['path'] ?? ''), $matches)) {
+        $video_id = $matches[1];
+    }
+
+    return preg_match('/^[A-Za-z0-9_-]{11}$/', $video_id) ? $video_id : '';
+}
+
+function theaterIsValidReleaseDate($date) {
+    if ($date === null || $date === '') {
+        return true;
+    }
+
+    $parsed = DateTimeImmutable::createFromFormat('!Y-m-d', (string)$date, new DateTimeZone('Asia/Kathmandu'));
+    $errors = DateTimeImmutable::getLastErrors();
+    return $parsed !== false
+        && $parsed->format('Y-m-d') === $date
+        && ($errors === false || ($errors['warning_count'] === 0 && $errors['error_count'] === 0));
+}
+
 function theaterRequireActiveUser($conn) {
     if (empty($_SESSION['user_id'])) {
         return;
@@ -76,6 +170,51 @@ function theaterRequireActiveUser($conn) {
     }
 }
 
+function theaterAuthenticateAdmin($conn, $identity, $password) {
+    if (trim((string)$identity) === '' || (string)$password === '') {
+        return null;
+    }
+
+    $stmt = $conn->prepare("SELECT id, username, password, user_id FROM admins WHERE username = ?");
+    $stmt->bind_param("s", $identity);
+    $stmt->execute();
+    $admin = $stmt->get_result()->fetch_assoc();
+
+    if ($admin && (password_verify($password, (string)$admin['password']) || $password === (string)$admin['password'])) {
+        $linked_user_id = (int)($admin['user_id'] ?? 0);
+        if ($linked_user_id > 0) {
+            $linked_user_stmt = $conn->prepare("SELECT account_status, role FROM users WHERE id = ?");
+            $linked_user_stmt->bind_param('i', $linked_user_id);
+            $linked_user_stmt->execute();
+            $linked_user = $linked_user_stmt->get_result()->fetch_assoc();
+            if (!$linked_user
+                || strtolower(trim((string)$linked_user['account_status'])) !== 'active'
+                || strtolower(trim((string)$linked_user['role'])) !== 'admin') {
+                return null;
+            }
+        }
+
+        return [
+            'username' => (string)$admin['username'],
+            'user_id' => $linked_user_id,
+        ];
+    }
+
+    $stmt = $conn->prepare("SELECT id, name, email, password FROM users WHERE email = ? AND LOWER(TRIM(role)) = 'admin' AND LOWER(TRIM(account_status)) = 'active'");
+    $stmt->bind_param("s", $identity);
+    $stmt->execute();
+    $admin_user = $stmt->get_result()->fetch_assoc();
+
+    if ($admin_user && (password_verify($password, (string)$admin_user['password']) || $password === (string)$admin_user['password'])) {
+        return [
+            'username' => (string)$admin_user['email'],
+            'user_id' => (int)$admin_user['id'],
+        ];
+    }
+
+    return null;
+}
+
 function theaterBookingIsCancelled($booking) {
     $booking_status = strtolower(trim((string)($booking['status'] ?? '')));
     $payment_status = strtolower(trim((string)($booking['payment_status'] ?? '')));
@@ -91,6 +230,7 @@ $conn->query("CREATE TABLE IF NOT EXISTS users (
     phone VARCHAR(20) DEFAULT NULL,
     password VARCHAR(255) NOT NULL,
     profile_image VARCHAR(255) DEFAULT NULL,
+    username VARCHAR(50) DEFAULT NULL,
     role VARCHAR(30) NOT NULL DEFAULT 'member',
     is_verified TINYINT(1) DEFAULT 1,
     account_status VARCHAR(20) NOT NULL DEFAULT 'active',
@@ -99,10 +239,54 @@ $conn->query("CREATE TABLE IF NOT EXISTS users (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 
 if (!columnExists($conn, 'users', 'account_status')) {
-    $conn->query("ALTER TABLE users ADD COLUMN account_status VARCHAR(20) NOT NULL DEFAULT 'active' AFTER is_verified");
+    $conn->query("ALTER TABLE users ADD COLUMN account_status VARCHAR(20) NOT NULL DEFAULT 'active'");
 }
 if (!columnExists($conn, 'users', 'role')) {
-    $conn->query("ALTER TABLE users ADD COLUMN role VARCHAR(30) NOT NULL DEFAULT 'member' AFTER profile_image");
+    $conn->query("ALTER TABLE users ADD COLUMN role VARCHAR(30) NOT NULL DEFAULT 'member'");
+}
+if (!columnExists($conn, 'users', 'is_verified')) {
+    $conn->query("ALTER TABLE users ADD COLUMN is_verified TINYINT(1) NOT NULL DEFAULT 1");
+}
+if (!columnExists($conn, 'users', 'profile_image')) {
+    $conn->query("ALTER TABLE users ADD COLUMN profile_image VARCHAR(255) DEFAULT NULL");
+}
+if (!columnExists($conn, 'users', 'username')) {
+    $conn->query("ALTER TABLE users ADD COLUMN username VARCHAR(50) DEFAULT NULL");
+}
+if (!columnExists($conn, 'users', 'phone')) {
+    $conn->query("ALTER TABLE users ADD COLUMN phone VARCHAR(20) DEFAULT NULL");
+}
+if (!columnExists($conn, 'users', 'location')) {
+    $conn->query("ALTER TABLE users ADD COLUMN location VARCHAR(255) DEFAULT NULL");
+}
+if (!columnExists($conn, 'users', 'created_at')) {
+    $conn->query("ALTER TABLE users ADD COLUMN created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP");
+}
+$username_index = $conn->query("SELECT 1 FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND INDEX_NAME = 'uq_users_username' LIMIT 1");
+if ($username_index && $username_index->num_rows === 0) {
+    $conn->query("UPDATE users SET username = CONCAT('member', id) WHERE username IS NULL OR TRIM(username) = ''");
+    $username_rows = $conn->query("SELECT id, username FROM users ORDER BY id ASC");
+    $seen_usernames = [];
+    $username_update = $conn->prepare("UPDATE users SET username = ? WHERE id = ?");
+    if ($username_rows && $username_update) {
+        while ($username_row = $username_rows->fetch_assoc()) {
+            $normalized_username = strtolower(trim((string)$username_row['username']));
+            if (isset($seen_usernames[$normalized_username])) {
+                $replacement_username = 'member' . (int)$username_row['id'] . '_' . bin2hex(random_bytes(3));
+                while (isset($seen_usernames[strtolower($replacement_username)])) {
+                    $replacement_username .= 'x';
+                }
+                $username_update->bind_param('si', $replacement_username, $username_row['id']);
+                $username_update->execute();
+                $normalized_username = strtolower($replacement_username);
+            }
+            $seen_usernames[$normalized_username] = true;
+        }
+    }
+    if ($username_update) {
+        $username_update->close();
+    }
+    $conn->query("ALTER TABLE users ADD UNIQUE INDEX uq_users_username (username)");
 }
 $conn->query("UPDATE users SET account_status = 'active' WHERE account_status IS NULL OR TRIM(account_status) = ''");
 $conn->query("UPDATE users SET account_status = LOWER(TRIM(account_status)) WHERE LOWER(TRIM(account_status)) IN ('active', 'suspended')");
@@ -128,6 +312,60 @@ $conn->query("CREATE TABLE IF NOT EXISTS reports (
     CONSTRAINT fk_reports_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 
+$conn->query("CREATE TABLE IF NOT EXISTS admins (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    username VARCHAR(100) NOT NULL UNIQUE,
+    password VARCHAR(255) NOT NULL,
+    user_id INT DEFAULT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+$conn->query("CREATE TABLE IF NOT EXISTS admin_audit_log (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    actor VARCHAR(100) NOT NULL,
+    action VARCHAR(40) NOT NULL,
+    target_user_id INT DEFAULT NULL,
+    target_name VARCHAR(100) DEFAULT NULL,
+    target_email VARCHAR(100) DEFAULT NULL,
+    details TEXT DEFAULT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_admin_audit_action_created (action, created_at),
+    INDEX idx_admin_audit_target (target_user_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+if (!columnExists($conn, 'admins', 'user_id')) {
+    $conn->query("ALTER TABLE admins ADD COLUMN user_id INT DEFAULT NULL");
+}
+
+$conn->query("CREATE TABLE IF NOT EXISTS notifications (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    user_id INT DEFAULT NULL,
+    message TEXT NOT NULL,
+    type VARCHAR(50) NOT NULL DEFAULT 'announcement',
+    is_read TINYINT(1) NOT NULL DEFAULT 0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_notifications_user_created (user_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+if (!columnExists($conn, 'notifications', 'user_id')) {
+    $conn->query("ALTER TABLE notifications ADD COLUMN user_id INT DEFAULT NULL");
+}
+if (!columnExists($conn, 'notifications', 'message')) {
+    $conn->query("ALTER TABLE notifications ADD COLUMN message TEXT DEFAULT NULL");
+}
+if (!columnExists($conn, 'notifications', 'type')) {
+    $conn->query("ALTER TABLE notifications ADD COLUMN type VARCHAR(50) NOT NULL DEFAULT 'announcement'");
+}
+if (!columnExists($conn, 'notifications', 'is_read')) {
+    $conn->query("ALTER TABLE notifications ADD COLUMN is_read TINYINT(1) NOT NULL DEFAULT 0");
+}
+if (!columnExists($conn, 'notifications', 'created_at')) {
+    $conn->query("ALTER TABLE notifications ADD COLUMN created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP");
+}
+
+$conn->query("CREATE TABLE IF NOT EXISTS screenshots (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    image_path VARCHAR(500) NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
 // Movies table
 $conn->query("CREATE TABLE IF NOT EXISTS movies (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -137,7 +375,7 @@ $conn->query("CREATE TABLE IF NOT EXISTS movies (
     duration INT NOT NULL DEFAULT 120,
     release_date DATE DEFAULT NULL,
     description TEXT DEFAULT NULL,
-    rating DECIMAL(2,1) DEFAULT 4.5,
+    rating DECIMAL(3,1) DEFAULT 4.5,
     price DECIMAL(10,2) NOT NULL DEFAULT 350.00,
     show_times VARCHAR(255) DEFAULT '10:30 AM, 02:00 PM, 05:30 PM, 08:45 PM',
     poster_url VARCHAR(500) DEFAULT NULL,
@@ -149,37 +387,54 @@ $conn->query("CREATE TABLE IF NOT EXISTS movies (
 
 // Add columns to movies if missing
 if (!columnExists($conn, 'movies', 'language')) {
-    $conn->query("ALTER TABLE movies ADD COLUMN language VARCHAR(50) DEFAULT NULL AFTER genre");
+    $conn->query("ALTER TABLE movies ADD COLUMN language VARCHAR(50) DEFAULT NULL");
 }
 if (!columnExists($conn, 'movies', 'release_date')) {
-    $conn->query("ALTER TABLE movies ADD COLUMN release_date DATE DEFAULT NULL AFTER duration");
+    $conn->query("ALTER TABLE movies ADD COLUMN release_date DATE DEFAULT NULL");
 }
 if (!columnExists($conn, 'movies', 'poster_image')) {
-    $conn->query("ALTER TABLE movies ADD COLUMN poster_image VARCHAR(500) DEFAULT NULL AFTER price");
+    $conn->query("ALTER TABLE movies ADD COLUMN poster_image VARCHAR(500) DEFAULT NULL");
 }
 if (!columnExists($conn, 'movies', 'poster_url')) {
-    $conn->query("ALTER TABLE movies ADD COLUMN poster_url VARCHAR(500) DEFAULT NULL AFTER show_times");
+    $conn->query("ALTER TABLE movies ADD COLUMN poster_url VARCHAR(500) DEFAULT NULL");
 }
 if (!columnExists($conn, 'movies', 'description')) {
-    $conn->query("ALTER TABLE movies ADD COLUMN description TEXT DEFAULT NULL AFTER poster_image");
+    $conn->query("ALTER TABLE movies ADD COLUMN description TEXT DEFAULT NULL");
 }
 if (!columnExists($conn, 'movies', 'rating')) {
-    $conn->query("ALTER TABLE movies ADD COLUMN rating DECIMAL(2,1) DEFAULT 4.5 AFTER description");
+    $conn->query("ALTER TABLE movies ADD COLUMN rating DECIMAL(3,1) DEFAULT 4.5");
 }
 if (!columnExists($conn, 'movies', 'trailer_url')) {
-    $conn->query("ALTER TABLE movies ADD COLUMN trailer_url VARCHAR(500) DEFAULT NULL AFTER rating");
+    $conn->query("ALTER TABLE movies ADD COLUMN trailer_url VARCHAR(500) DEFAULT NULL");
 }
 if (!columnExists($conn, 'movies', 'show_times')) {
-    $conn->query("ALTER TABLE movies ADD COLUMN show_times VARCHAR(255) DEFAULT '10:30 AM, 02:00 PM, 05:30 PM, 08:45 PM' AFTER trailer_url");
+    $conn->query("ALTER TABLE movies ADD COLUMN show_times VARCHAR(255) DEFAULT '10:30 AM, 02:00 PM, 05:30 PM, 08:45 PM'");
 }
 if (!columnExists($conn, 'movies', 'status')) {
-    $conn->query("ALTER TABLE movies ADD COLUMN status VARCHAR(50) DEFAULT 'now_showing' AFTER trailer_url");
+    $conn->query("ALTER TABLE movies ADD COLUMN status VARCHAR(50) DEFAULT 'now_showing'");
+}
+if (!columnExists($conn, 'movies', 'duration')) {
+    $conn->query("ALTER TABLE movies ADD COLUMN duration INT NOT NULL DEFAULT 120");
+}
+if (!columnExists($conn, 'movies', 'price')) {
+    $conn->query("ALTER TABLE movies ADD COLUMN price DECIMAL(10,2) NOT NULL DEFAULT 350.00");
+}
+if (!columnExists($conn, 'movies', 'genre')) {
+    $conn->query("ALTER TABLE movies ADD COLUMN genre VARCHAR(100) NOT NULL DEFAULT 'Drama'");
+}
+if (!columnExists($conn, 'movies', 'title')) {
+    $conn->query("ALTER TABLE movies ADD COLUMN title VARCHAR(200) NOT NULL DEFAULT 'Untitled Movie'");
 }
 
 $status_column_result = $conn->query("SHOW COLUMNS FROM movies LIKE 'status'");
 $status_column = $status_column_result ? $status_column_result->fetch_assoc() : null;
 if ($status_column && strtolower($status_column['Type']) !== 'varchar(50)') {
     $conn->query("ALTER TABLE movies MODIFY COLUMN status VARCHAR(50) DEFAULT 'now_showing'");
+}
+$rating_column_result = $conn->query("SHOW COLUMNS FROM movies LIKE 'rating'");
+$rating_column = $rating_column_result ? $rating_column_result->fetch_assoc() : null;
+if ($rating_column && strtolower($rating_column['Type']) === 'decimal(2,1)') {
+    $conn->query("ALTER TABLE movies MODIFY COLUMN rating DECIMAL(3,1) DEFAULT 4.5");
 }
 
 if (columnExists($conn, 'movies', 'poster_image') && columnExists($conn, 'movies', 'poster_url')) {
@@ -206,7 +461,7 @@ $conn->query("CREATE TABLE IF NOT EXISTS bookings (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 
 if (!columnExists($conn, 'bookings', 'status')) {
-    $conn->query("ALTER TABLE bookings ADD COLUMN status VARCHAR(30) NOT NULL DEFAULT 'Active' AFTER seat_number");
+    $conn->query("ALTER TABLE bookings ADD COLUMN status VARCHAR(30) NOT NULL DEFAULT 'Active'");
 }
 if (!columnExists($conn, 'bookings', 'payment_status')) {
     $conn->query("ALTER TABLE bookings ADD COLUMN payment_status VARCHAR(50) DEFAULT 'Success'");
