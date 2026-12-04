@@ -2,7 +2,7 @@
 $page_title = "Home - Now Showing";
 include 'db.php';
 
-// Session start गर्ने (यदि गरिएको छैन भने)
+// Start the session if it has not already been started.
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
@@ -241,7 +241,7 @@ if ($featured_movie) {
             <i class="fa-solid fa-lock"></i>
         </div>
         <h3 style="color:#fff; font-size:22px; margin:0 0 10px 0; font-weight: 700;">Sign In Required</h3>
-        <p style="color:#94a3b8; font-size:14px; margin:0 0 25px 0; line-height:1.5;">टिकट बुक गर्नको लागि कृपया क्लाइन्ट खातामा लगइन गर्नुहोस् वा नयाँ खाता बनाउनुहोस्।</p>
+        <p style="color:#94a3b8; font-size:14px; margin:0 0 25px 0; line-height:1.5;">Please sign in to your client account or create a new account to book tickets.</p>
         
         <div style="display:flex; gap:12px; flex-direction: column;">
             <button onclick="openClientLoginModal()" style="background:#e50914; color:#fff; border:none; padding:12px; border-radius:12px; font-weight:700; font-size:14px; display:block; width:100%; cursor:pointer;">
@@ -263,10 +263,10 @@ if ($featured_movie) {
             <i class="fa-solid fa-triangle-exclamation"></i>
         </div>
         <h3 style="color:#fff; font-size:22px; margin:0 0 10px;">Age Restriction Notice</h3>
-        <p style="color:#ccc; font-size:14px; margin:0 0 25px; line-height:1.6;">यो चलचित्र 13 वर्ष वा सोभन्दा माथिका दर्शकहरूका लागि मात्र हो। के तपाईं 13+ उमेर पुगेको छ वा अनुमति छ?</p>
+        <p style="color:#ccc; font-size:14px; margin:0 0 25px; line-height:1.6;">This movie is intended for viewers aged 13 and older. Are you at least 13, or do you have permission to continue?</p>
         <div style="display:flex; gap:12px; flex-direction:column;">
-            <button id="confirmAgeBtn" type="button" style="background:#e50914; color:#fff; border:none; padding:14px; border-radius:12px; font-weight:700; cursor:pointer;">म 13+ वर्षको छु, अगाडि बढ्नुहोस्</button>
-            <button type="button" onclick="closeAgeWarning()" style="background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.15); color:#fff; padding:12px; border-radius:12px; font-weight:600; cursor:pointer;">रद्द गर्नुहोस् (Cancel)</button>
+            <button id="confirmAgeBtn" type="button" style="background:#e50914; color:#fff; border:none; padding:14px; border-radius:12px; font-weight:700; cursor:pointer;">I am 13 or older — Continue</button>
+            <button type="button" onclick="closeAgeWarning()" style="background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.15); color:#fff; padding:12px; border-radius:12px; font-weight:600; cursor:pointer;">Cancel</button>
         </div>
     </div>
 </div>

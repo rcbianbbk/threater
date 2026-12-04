@@ -4,8 +4,8 @@
 $host = getenv('DB_HOST') ?: '127.0.0.1';
 $user = getenv('DB_USER') ?: 'root';
 $pass = getenv('DB_PASS') ?: '';
-$db = getenv('DB_NAME') ?: 'theater_app';
-$port = filter_var(getenv('DB_PORT') ?: '3306', FILTER_VALIDATE_INT, [
+$db   = getenv('DB_NAME') ?: 'theater_app';
+$port = (int)(filter_var(getenv('DB_PORT') ?: '3306', FILTER_VALIDATE_INT) ?: 3306);, FILTER_VALIDATE_INT, [
     'options' => ['min_range' => 1, 'max_range' => 65535],
 ]);
 
@@ -42,6 +42,17 @@ $conn->query("CREATE TABLE IF NOT EXISTS users (
     is_verified TINYINT(1) DEFAULT 1,
     otp VARCHAR(10) DEFAULT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+$conn->query("CREATE TABLE IF NOT EXISTS reports (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    user_id INT DEFAULT NULL,
+    subject VARCHAR(150) NOT NULL,
+    message TEXT NOT NULL,
+    status ENUM('Pending', 'Reviewed', 'Resolved') NOT NULL DEFAULT 'Pending',
+    admin_note TEXT DEFAULT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_reports_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 
 // Movies table
@@ -119,6 +130,29 @@ $conn->query("CREATE TABLE IF NOT EXISTS bookings (
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     FOREIGN KEY (movie_id) REFERENCES movies(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+// Keep existing booking tables compatible with booking and admin-console queries.
+if (!columnExists($conn, 'bookings', 'show_time')) {
+    $conn->query("ALTER TABLE bookings ADD COLUMN show_time VARCHAR(50) DEFAULT '05:30 PM'");
+}
+if (!columnExists($conn, 'bookings', 'total_amount')) {
+    $conn->query("ALTER TABLE bookings ADD COLUMN total_amount DECIMAL(10,2) NOT NULL DEFAULT 350.00");
+}
+if (!columnExists($conn, 'bookings', 'payment_method')) {
+    $conn->query("ALTER TABLE bookings ADD COLUMN payment_method VARCHAR(50) DEFAULT 'QR Code'");
+}
+if (!columnExists($conn, 'bookings', 'payment_status')) {
+    $conn->query("ALTER TABLE bookings ADD COLUMN payment_status VARCHAR(50) DEFAULT 'Success'");
+}
+if (!columnExists($conn, 'bookings', 'transaction_id')) {
+    $conn->query("ALTER TABLE bookings ADD COLUMN transaction_id VARCHAR(100) DEFAULT NULL");
+}
+if (!columnExists($conn, 'bookings', 'ticket_code')) {
+    $conn->query("ALTER TABLE bookings ADD COLUMN ticket_code VARCHAR(50) DEFAULT NULL");
+}
+if (!columnExists($conn, 'bookings', 'payment_screenshot')) {
+    $conn->query("ALTER TABLE bookings ADD COLUMN payment_screenshot VARCHAR(500) DEFAULT NULL");
+}
 
 // Ensure default rich sample movies exist if database is fresh
 $check_movies = $conn->query("SELECT COUNT(*) as cnt FROM movies");

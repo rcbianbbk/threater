@@ -8,7 +8,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $password = $_POST['password'];
 
     if (!empty($email) && !empty($password)) {
-        // युजर खोज्ने (तपाईँको युजर टेबलको नाम 'users' वा उपयुक्त नाम राख्नुहोला)
+        // Look up the user in the users table.
         $stmt = $conn->prepare("SELECT id, name, password FROM users WHERE email = ?");
         $stmt->bind_param("s", $email);
         $stmt->execute();
@@ -16,7 +16,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         if ($result && $result->num_rows === 1) {
             $user = $result->fetch_assoc();
-            // पासवर्ड जाँच गर्ने (यदि password hash गरिएको छ भने password_verify प्रयोग हुन्छ)
+            // Support both hashed and legacy plain-text passwords.
             if (password_verify($password, $user['password']) || $password === $user['password']) {
                 $_SESSION['user_id'] = $user['id'];
                 $_SESSION['user_name'] = $user['name'];
@@ -26,11 +26,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $error = "ግलत पासवर्ड! कृपया फेري प्रयास गर्नुहोस्।";
             }
         } else {
-            $error = "यो इमेलबाट कुनै खाता फेला परेन।";
+            $error = "No account was found for this email address.";
         }
         $stmt->close();
     } else {
-        $error = "सबै क्षेत्रहरू भर्नुहोस्।";
+        $error = "Please complete all fields.";
     }
 }
 ?>
@@ -86,7 +86,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         </form>
 
         <div class="back-link">
-            खाता छैन? <a href="register.php">नयाँ रेजिस्टर गर्नुहोस्</a> | <a href="index.php">होमपेजमा फर्कनुहोस्</a>
+            Don't have an account? <a href="register.php">Create an account</a> | <a href="index.php">Return to home</a>
         </div>
     </div>
 

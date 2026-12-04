@@ -4,7 +4,7 @@ include 'db.php';
 
 // If already logged in, redirect to dashboard
 if (isset($_SESSION['admin_logged']) && $_SESSION['admin_logged'] === true) {
-    header("Location: admin_dashboard.php");
+    header("Location: dashboard.php");
     exit();
 }
 
@@ -27,8 +27,9 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
             
             $_SESSION['admin_logged'] = true;
             $_SESSION['admin_user'] = $row['username'];
+            $_SESSION['admin'] = $row['username'];
             
-            header("Location: admin_dashboard.php");
+            header("Location: dashboard.php");
             exit();
         } else {
             $error = "Invalid password. Please try again.";

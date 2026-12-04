@@ -118,7 +118,7 @@ if (isset($_POST['confirm_booking'])) {
     $subtotal = array_sum($seat_prices);
     $total_amount = $subtotal;
 
-    // नियम अनुसार: फ्री र छुट छुट्टाछुट्टै लागू हुने (एकैचोटि दुवै पर्दैन)
+    // Apply free-seat and discount offers separately; do not combine them.
     if ($is_100_milestone) {
         foreach ($seat_prices as $k => $val) {
             $seat_prices[$k] = 0; 
@@ -126,10 +126,10 @@ if (isset($_POST['confirm_booking'])) {
         $total_amount = 0;
     } elseif ($prev_booked_seats_count >= 10 && !empty($seat_prices)) {
         rsort($seat_prices);
-        $seat_prices[0] = 0; // १० सिट माईलस्टोनमा एउटा सिट मात्र फ्री, बाँकीको फुल प्राइस
+        $seat_prices[0] = 0; // At 10 or more seats, make one seat free and charge full price for the rest.
         $total_amount = array_sum($seat_prices);
     } elseif ($is_discount_eligible && !empty($seat_prices)) {
-        $total_amount = $subtotal - ($subtotal * 0.30); // ५ देखि ९ सिट सम्म मात्र ३०% छुट
+        $total_amount = $subtotal - ($subtotal * 0.30); // Apply a 30% discount only for 5–9 seats.
     }
 
     // Handle Payment Screenshot Upload
@@ -150,7 +150,7 @@ if (isset($_POST['confirm_booking'])) {
                 $screenshot_path = $upload_dir . $new_file_name;
                 move_uploaded_file($file_tmp, $screenshot_path);
             } else {
-                $err = "कृपया मान्य (JPG, PNG, JPEG) फोटो मात्र अपलोड गर्नुहोस्!";
+                $err = "Please upload a valid JPG, PNG, JPEG, or WEBP image.";
             }
         } else {
             $err = "Please upload your payment screenshot/receipt!";
@@ -198,10 +198,10 @@ if (isset($_POST['confirm_booking'])) {
                 
                 if ($total_amount <= 0) {
                     $msg = $is_upcoming
-                        ? "🎉 <strong>Your pre-order is confirmed!</strong><br> तपाईंले यो प्रि-अर्डर पूर्ण रूपमा निःशुल्क (Free) प्राप्त गर्नुभएको छ।"
-                        : "🎉 <strong>Congratulations and Thank You!</strong><br> तपाईंले यो बुकिङ पूर्ण रूपमा निःशुल्क (Free) प्राप्त गर्नुभएको छ।";
+                        ? "🎉 <strong>Your pre-order is confirmed!</strong><br> Your pre-order is completely free."
+                        : "🎉 <strong>Congratulations, and thank you!</strong><br> Your booking is completely free.";
                     if ($is_100_milestone) {
-                        $msg .= "<br><span style='color: #fbbf24; font-weight: bold;'><i class='fa-solid fa-gift'></i> विशेष उपहार: १०० सिट पूरा भएकोमा १० दिनको फ्रि मेम्बरशिप र रु. ५०० को फुड भाउचर प्राप्त गर्नुभएको छ!</span>";
+                        $msg .= "<br><span style='color: #fbbf24; font-weight: bold;'><i class='fa-solid fa-gift'></i> Special reward: You have earned a 10-day free membership and an Rs. 500 food voucher for reaching 100 booked seats!</span>";
                     }
                 } else {
                     $msg = $is_upcoming
@@ -761,7 +761,7 @@ function updateSummary() {
         let finalTotal = subtotal;
         let noticeMsg = "";
 
-        // नियम अनुसार छुट्टाछुट्टै अफर लगाउने (दुवै एकैचोटि नमिसाउने)
+        // Apply free-seat and discount offers separately; do not combine them.
         if (prevBookedCount >= 100) {
             seatPrices.fill(0);
             finalTotal = 0;
@@ -770,14 +770,14 @@ function updateSummary() {
             discountText.innerText = noticeMsg;
         } else if (prevBookedCount >= 10 && seatPrices.length > 0) {
             seatPrices.sort((a, b) => b - a);
-            seatPrices[0] = 0; // एउटा मात्र सिट फ्री, बाँकीको फुल प्राइस
+            seatPrices[0] = 0; // Make one seat free and charge full price for the rest.
             finalTotal = seatPrices.reduce((a, b) => a + b, 0);
             
             noticeMsg = "VIP Loyalty: 1 Seat FREE! Remaining seats at full price.";
             discountNoticeContainer.style.display = 'block';
             discountText.innerText = noticeMsg;
         } else if (prevBookedCount >= 5 && prevBookedCount < 10) {
-            finalTotal = subtotal - (subtotal * 0.30); // ३०% छुट मात्र (फ्री सिट होइन)
+            finalTotal = subtotal - (subtotal * 0.30); // Apply only the 30% discount; do not grant a free seat.
             noticeMsg = "Member Loyalty: 30% Discount applied!";
             discountNoticeContainer.style.display = 'block';
             discountText.innerText = noticeMsg;

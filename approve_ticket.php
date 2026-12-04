@@ -1,8 +1,8 @@
 <?php
 session_start();
-include_once 'db.php'; // तपाईंको database connection फाइल
+include_once 'db.php'; // Database connection
 
-// १. URL बाट टिकट ID आएको छ कि छैन हेर्ने
+// Check whether the ticket ID was provided in the URL.
 if (!isset($_GET['id'])) {
     echo "Error: Ticket ID (id) is missing in URL!";
     exit();
@@ -11,7 +11,7 @@ if (!isset($_GET['id'])) {
 $ticket_id = intval($_GET['id']);
 echo "Ticket ID is: " . $ticket_id . "<br>";
 
-// २. bookings टेबलबाट डाटा तानेको
+// Fetch the booking record.
 $stmt = $conn->prepare("SELECT * FROM bookings WHERE id = ?");
 $stmt->bind_param("i", $ticket_id);
 $stmt->execute();
@@ -21,7 +21,7 @@ if ($result && $result->num_rows > 0) {
     $booking = $result->fetch_assoc();
     echo "Booking record found!<br>";
 
-    // युजर आईडी कुन स्तम्भमा छ चेक गर्ने
+    // Check which column contains the customer ID.
     $target_user_id = $booking['user_id'] ?? $booking['client_id'] ?? $booking['customer_id'] ?? null;
     echo "Target User ID: " . ($target_user_id ? $target_user_id : "NOT FOUND (NULL)") . "<br>";
 
@@ -29,8 +29,8 @@ if ($result && $result->num_rows > 0) {
     echo "Movie Name: " . $movie_name . "<br>";
 
     if (!empty($target_user_id)) {
-        // ३. notifications टेबलमा इन्सर्ट गर्न खोज्ने
-        $msg = "बधाई छ! एडमिनले तपाईंको '$movie_name' मुभीको टिकट अप्रुभ गरे।";
+        // Add a notification for the customer.
+        $msg = "Congratulations! The admin approved your ticket for '$movie_name'.";
         $notif_stmt = $conn->prepare("INSERT INTO notifications (user_id, message, type, is_read, created_at) VALUES (?, ?, 'ticket_approval', 0, NOW())");
         
         if ($notif_stmt) {
@@ -44,9 +44,9 @@ if ($result && $result->num_rows > 0) {
             echo "<h3 style='color: red;'>Prepare Error: " . $conn->error . "</h3>";
         }
     } else {
-        echo "<h3 style='color: red;'>Error: bookings टेबलमा यो टिकटसँग जोडिएको user_id फेला परेन!</h3>";
+        echo "<h3 style='color: red;'>Error: The user_id linked to this ticket was not found in bookings.</h3>";
     }
 } else {
-    echo "<h3 style='color: red;'>Error: bookings टेबलमा ID $ticket_id भएको कुनै टिकट नै छैन!</h3>";
+    echo "<h3 style='color: red;'>Error: No ticket with ID $ticket_id was found in bookings.</h3>";
 }
 ?>

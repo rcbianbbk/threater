@@ -6,17 +6,17 @@ $data = json_decode(file_get_contents('php://input'), true);
 $userMessage = strtolower(trim($data['message'] ?? ''));
 
 if (empty($userMessage)) {
-    echo json_encode(['reply' => 'कृपया केही लेख्नुहोस्।']);
+    echo json_encode(['reply' => 'Please type a message.']);
     exit;
 }
 
 // Simple logic to test chat without external API key
 if (str_contains($userMessage, 'movie') || str_contains($userMessage, 'moviw')) {
-    $reply = "हामीसँग थुप्रै नयाँ मुभीहरू उपलब्ध छन्! तपाईंले होमपेजमा गएर बुक गर्न सक्नुहुन्छ।";
+    $reply = "We have many movies available. Visit the home page to explore the catalog and book a movie.";
 } else if (str_contains($userMessage, 'hello') || str_contains($userMessage, 'hey')) {
-    $reply = "नमस्ते! आज तपाईंलाई कसरी सहयोग गर्न सक्छु?";
+    $reply = "Namaste! How can I help you today?";
 } else {
-    $reply = "तपाईंको प्रश्न '" . htmlspecialchars($data['message']) . "' को लागि धन्यवाद। सिनेमा वर्ल्डमा तपाईंलाई स्वागत छ!";
+    $reply = "Thanks for your question: '" . htmlspecialchars($data['message']) . "'. Welcome to Cinema World!";
 }
 
 echo json_encode(['reply' => $reply]);

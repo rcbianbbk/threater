@@ -2,7 +2,7 @@
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
-include 'db.php'; // तपाईंको डाटाबेस जोड्ने फाइल
+include 'db.php'; // Connect to the database
 
 $error = "";
 $success = "";
@@ -17,26 +17,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $poster_image = trim($_POST['poster_image']);
     $trailer_url = trim($_POST['trailer_url']);
     
-    // एडमिनले इन्पुट गरेको पासवर्ड
+    // Password entered by the admin
     $admin_password = $_POST['admin_password'];
     
-    // तपाईंको गोप्य एडमिन पासवर्ड
+    // Admin confirmation password
     $secret_admin_pass = "admin123"; 
 
-    // पासवर्ड प्रमाणिकरण
+    // Verify the admin password
     if (empty($admin_password)) {
-        $error = "कृपया कन्फर्मेसनको लागि एडमिन पासवर्ड राख्नुहोस्।";
+        $error = "Please enter the admin password to confirm.";
     } elseif ($admin_password !== $secret_admin_pass) {
-        $error = "गलत एडमिन पासवर्ड! चलचित्र थप्न सकिएन।";
+        $error = "Incorrect admin password. The movie could not be added.";
     } else {
-        // डाटाबेसमा सेभ गर्ने क्वेरी
+        // Save the movie to the database
         $sql = "INSERT INTO movies (title, genre, duration, price, status, description, poster_image, trailer_url) 
                 VALUES ('$title', '$genre', '$duration', '$price', '$status', '$description', '$poster_image', '$trailer_url')";
         
         if ($conn->query($sql)) {
-            $success = "चलचित्र सफलतापूर्वक थपियो!";
+            $success = "Movie added successfully!";
         } else {
-            $error = "डेटाबेसमा समस्या: " . $conn->error;
+            $error = "Database error: " . $conn->error;
         }
     }
 }
@@ -47,7 +47,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <head>
     <meta charset="UTF-8">
     <title>Add New Movie - Cinema World</title>
-    <!-- यहाँ तपाईंको साइटको CSS र FontAwesome लिङ्कहरू राख्नुहोला -->
+    <!-- Add the site stylesheet and Font Awesome links here -->
     <link rel="stylesheet" href="style.css"> 
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 </head>
@@ -69,7 +69,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             </div>
         <?php endif; ?>
 
-        <!-- Form सुरु भयो -->
+        <!-- Movie details form -->
         <form action="" method="POST">
             <div style="margin-bottom: 15px;">
                 <label style="display:block; margin-bottom:5px;">Movie Title</label>
@@ -77,7 +77,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             </div>
 
             <div style="margin-bottom: 15px;">
-                <label style="display:block; margin-bottom:5px;">Genre (विधा)</label>
+                <label style="display:block; margin-bottom:5px;">Genre</label>
                 <input type="text" name="genre" required placeholder="Action / Drama" style="width:100%; padding:10px; background:#1e293b; border:1px solid #334155; color:#fff; border-radius:6px;">
             </div>
 
@@ -110,7 +110,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 <textarea name="rows="3" style="width:100%; padding:10px; background:#1e293b; border:1px solid #334155; color:#fff; border-radius:6px;"></textarea>
             </div>
 
-            <!-- एडमिन पासवर्ड प्रमाणीकरण सेक्सन -->
+            <!-- Admin password confirmation -->
             <div style="margin: 20px 0; background: rgba(99,102,241,0.1); padding: 15px; border-radius: 8px; border: 1px dashed #6366f1;">
                 <label style="display:block; margin-bottom:5px; color: #818cf8; font-weight: bold;">
                     <i class="fa-solid fa-lock"></i> Enter Admin Password to Confirm

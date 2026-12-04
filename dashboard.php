@@ -6,13 +6,160 @@ if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
-if (!isset($_SESSION['admin'])) { 
+if (empty($_SESSION['admin']) && !(($_SESSION['admin_logged'] ?? false) === true && !empty($_SESSION['admin_user']))) {
     header("Location: login.php"); 
     exit(); 
 }
 
 $msg = "";
 $err = "";
+$csrf_token = $_SESSION['admin_csrf_token'] ?? '';
+if (!is_string($csrf_token) || strlen($csrf_token) !== 64) {
+    $csrf_token = bin2hex(random_bytes(32));
+    $_SESSION['admin_csrf_token'] = $csrf_token;
+}
+
+$active_tab = $_GET['tab'] ?? 'moviesTab';
+if (!in_array($active_tab, ['moviesTab', 'bookingsTab', 'usersTab', 'reportsTab'], true)) {
+    $active_tab = 'moviesTab';
+}
+
+if (isset($_SESSION['admin_flash']) && is_array($_SESSION['admin_flash'])) {
+    $flash = $_SESSION['admin_flash'];
+    $msg = ($flash['type'] ?? '') === 'success' ? (string)($flash['message'] ?? '') : '';
+    $err = ($flash['type'] ?? '') === 'error' ? (string)($flash['message'] ?? '') : '';
+    unset($_SESSION['admin_flash']);
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && !hash_equals($csrf_token, (string)($_POST['csrf_token'] ?? ''))) {
+    http_response_code(403);
+    exit('Your session expired or this request could not be verified. Reload the page and try again.');
+}
+
+$protected_admin_user_ids = [];
+foreach (['admin_user_id', 'user_id'] as $session_user_key) {
+    $session_user_id = filter_var($_SESSION[$session_user_key] ?? null, FILTER_VALIDATE_INT);
+    if ($session_user_id !== false && $session_user_id > 0) {
+        $protected_admin_user_ids[] = (int)$session_user_id;
+    }
+}
+$admin_table_result = $conn->query("SHOW TABLES LIKE 'admins'");
+if ($admin_table_result && $admin_table_result->num_rows > 0 && columnExists($conn, 'admins', 'user_id')) {
+    $admin_user_result = $conn->query("SELECT user_id FROM admins WHERE user_id IS NOT NULL");
+    if ($admin_user_result) {
+        while ($admin_row = $admin_user_result->fetch_assoc()) {
+            $protected_admin_user_ids[] = (int)$admin_row['user_id'];
+        }
+    }
+}
+
+function redirectAdminWithFlash($tab, $type, $message) {
+    $_SESSION['admin_flash'] = ['type' => $type, 'message' => $message];
+    header('Location: dashboard.php?tab=' . rawurlencode($tab));
+    exit();
+}
+
+if (isset($_POST['delete_user'])) {
+    $user_id = filter_var($_POST['user_id'] ?? null, FILTER_VALIDATE_INT);
+    if ($user_id === false || $user_id < 1) {
+        redirectAdminWithFlash('usersTab', 'error', 'Select a valid customer account.');
+    }
+
+    $transaction_started = false;
+    try {
+        $user_stmt = $conn->prepare("SELECT * FROM users WHERE id = ?");
+        $user_stmt->bind_param("i", $user_id);
+        $user_stmt->execute();
+        $user = $user_stmt->get_result()->fetch_assoc();
+
+        if (!$user) {
+            redirectAdminWithFlash('usersTab', 'error', 'That customer account no longer exists.');
+        }
+
+        $role = strtolower(trim((string)($user['role'] ?? '')));
+        $active_admin_identity = strtolower(trim((string)($_SESSION['admin_email'] ?? $_SESSION['admin_user'] ?? $_SESSION['admin'] ?? '')));
+        $user_identity_matches_admin = $active_admin_identity !== ''
+            && in_array($active_admin_identity, [strtolower((string)$user['email']), strtolower((string)$user['name'])], true);
+        $is_admin_account = !empty($user['is_admin'])
+            || in_array($role, ['admin', 'super_admin', 'administrator'], true)
+            || in_array((int)$user_id, $protected_admin_user_ids, true)
+            || $user_identity_matches_admin;
+
+        if ($is_admin_account) {
+            redirectAdminWithFlash('usersTab', 'error', 'Admin accounts cannot be deleted from Customer Accounts.');
+        }
+
+        $conn->begin_transaction();
+        $transaction_started = true;
+
+        $booking_stmt = $conn->prepare("DELETE FROM bookings WHERE user_id = ?");
+        $booking_stmt->bind_param("i", $user_id);
+        $booking_stmt->execute();
+
+        $delete_stmt = $conn->prepare("DELETE FROM users WHERE id = ?");
+        $delete_stmt->bind_param("i", $user_id);
+        $delete_stmt->execute();
+        if ($delete_stmt->affected_rows !== 1) {
+            throw new RuntimeException('The account was not deleted.');
+        }
+
+        $conn->commit();
+        redirectAdminWithFlash('usersTab', 'success', 'Customer account and related bookings were deleted.');
+    } catch (Throwable $exception) {
+        if ($transaction_started) {
+            $conn->rollback();
+        }
+        error_log('Admin user deletion failed: ' . $exception->getMessage());
+        redirectAdminWithFlash('usersTab', 'error', 'Unable to delete this account. Related records may prevent deletion; no changes were saved.');
+    }
+}
+
+if (isset($_POST['update_report'])) {
+    $report_id = filter_var($_POST['report_id'] ?? null, FILTER_VALIDATE_INT);
+    $report_status = trim((string)($_POST['report_status'] ?? ''));
+    $admin_note = trim((string)($_POST['admin_note'] ?? ''));
+    if ($report_id === false || $report_id < 1 || !in_array($report_status, ['Pending', 'Reviewed', 'Resolved'], true)) {
+        redirectAdminWithFlash('reportsTab', 'error', 'Choose a valid report and status.');
+    }
+
+    try {
+        $stmt = $conn->prepare("UPDATE reports SET status = ?, admin_note = ? WHERE id = ?");
+        $stmt->bind_param("ssi", $report_status, $admin_note, $report_id);
+        $stmt->execute();
+        if ($stmt->affected_rows === 0) {
+            $exists_stmt = $conn->prepare("SELECT id FROM reports WHERE id = ?");
+            $exists_stmt->bind_param("i", $report_id);
+            $exists_stmt->execute();
+            if ($exists_stmt->get_result()->num_rows === 0) {
+                redirectAdminWithFlash('reportsTab', 'error', 'That report no longer exists.');
+            }
+        }
+        redirectAdminWithFlash('reportsTab', 'success', 'Report status and admin note were updated.');
+    } catch (Throwable $exception) {
+        error_log('Admin report update failed: ' . $exception->getMessage());
+        redirectAdminWithFlash('reportsTab', 'error', 'Unable to update this report. Please try again.');
+    }
+}
+
+if (isset($_POST['delete_report'])) {
+    $report_id = filter_var($_POST['report_id'] ?? null, FILTER_VALIDATE_INT);
+    if ($report_id === false || $report_id < 1) {
+        redirectAdminWithFlash('reportsTab', 'error', 'Select a valid report.');
+    }
+
+    try {
+        $stmt = $conn->prepare("DELETE FROM reports WHERE id = ?");
+        $stmt->bind_param("i", $report_id);
+        $stmt->execute();
+        if ($stmt->affected_rows !== 1) {
+            redirectAdminWithFlash('reportsTab', 'error', 'That report no longer exists.');
+        }
+        redirectAdminWithFlash('reportsTab', 'success', 'Report deleted successfully.');
+    } catch (Throwable $exception) {
+        error_log('Admin report deletion failed: ' . $exception->getMessage());
+        redirectAdminWithFlash('reportsTab', 'error', 'Unable to delete this report. Please try again.');
+    }
+}
 
 // Movie Add Logic
 if (isset($_POST['add_movie'])) {
@@ -46,20 +193,25 @@ if (isset($_POST['edit_movie'])) {
 }
 
 // Movie Delete Logic
-if (isset($_GET['delete_movie'])) {
+if (isset($_POST['delete_movie'])) {
     $stmt = $conn->prepare("DELETE FROM movies WHERE id = ?");
-    $stmt->bind_param("i", $_GET['delete_movie']);
+    $stmt->bind_param("i", $_POST['movie_id']);
     $stmt->execute();
-    header("Location: dashboard.php?msg=deleted");
-    exit();
+    redirectAdminWithFlash('moviesTab', 'success', 'Movie deleted successfully.');
 }
 
 // Booking Payment Status Update
 if (isset($_POST['update_payment_status'])) {
+    $payment_status = trim((string)($_POST['status'] ?? ''));
+    $booking_id = filter_var($_POST['booking_id'] ?? null, FILTER_VALIDATE_INT);
+    if (!in_array($payment_status, ['Success', 'Pending', 'Cancelled'], true) || $booking_id === false || $booking_id < 1) {
+        $err = "Choose a valid booking and payment status.";
+    } else {
     $stmt = $conn->prepare("UPDATE bookings SET payment_status = ? WHERE id = ?");
-    $stmt->bind_param("si", $_POST['status'], $_POST['booking_id']);
+    $stmt->bind_param("si", $payment_status, $booking_id);
     $stmt->execute();
     $msg = "Payment status updated!";
+    }
 }
 
 // KPI Stats Calculation
@@ -69,19 +221,12 @@ $total_revenue = $total_revenue_res ? $total_revenue_res->fetch_assoc()['total']
 $total_bookings_res = $conn->query("SELECT COUNT(*) as cnt FROM bookings");
 $total_bookings = $total_bookings_res ? $total_bookings_res->fetch_assoc()['cnt'] : 0;
 
-$active_movies_res = $conn->query("SELECT COUNT(*) as cnt FROM movies WHERE status = 'now_showing' OR status IS NULL");
+$active_movies_res = $conn->query("SELECT COUNT(*) as cnt FROM movies WHERE status IS NULL OR TRIM(status) = '' OR LOWER(TRIM(status)) IN ('now_showing', 'now showing', 'now-showing')");
 $active_movies = $active_movies_res ? $active_movies_res->fetch_assoc()['cnt'] : 0;
 
 $total_users_res = $conn->query("SELECT COUNT(*) as cnt FROM users");
 $total_users = $total_users_res ? $total_users_res->fetch_assoc()['cnt'] : 0;
 
-$bookings = $conn->query("
-    SELECT b.*, u.name as user_name, u.email as user_email, m.title as movie_title 
-    FROM bookings b
-    JOIN users u ON b.user_id = u.id
-    JOIN movies m ON b.movie_id = m.id
-    ORDER BY b.id DESC
-");
 // Data Fetching
 $movies = $conn->query("SELECT * FROM movies ORDER BY id DESC");
 $bookings = $conn->query("
@@ -92,6 +237,12 @@ $bookings = $conn->query("
     ORDER BY b.id DESC
 ");
 $users_list = $conn->query("SELECT * FROM users ORDER BY id DESC");
+$reports_list = $conn->query("
+    SELECT r.*, u.name AS user_name, u.email AS user_email
+    FROM reports r
+    LEFT JOIN users u ON r.user_id = u.id
+    ORDER BY FIELD(r.status, 'Pending', 'Reviewed', 'Resolved'), r.created_at DESC
+");
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -336,6 +487,205 @@ $users_list = $conn->query("SELECT * FROM users ORDER BY id DESC");
         .pro-table tbody tr:hover {
             background: var(--pro-surface-hover);
         }
+
+        .table-responsive {
+            max-width: 100%;
+            overflow-x: auto;
+        }
+
+        .reports-toolbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 18px;
+            flex-wrap: wrap;
+            margin-bottom: 22px;
+        }
+
+        .report-filter-label {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            color: #94a3b8;
+            font-size: 13px;
+        }
+
+        .report-status-filter,
+        .report-update-form textarea {
+            background: rgba(5, 7, 11, 0.8);
+            color: #e2e8f0;
+            border: 1px solid var(--pro-border);
+            border-radius: 8px;
+            padding: 8px 10px;
+            font: inherit;
+        }
+
+        .report-table {
+            min-width: 980px;
+        }
+
+        .report-detail-cell {
+            min-width: 260px;
+            max-width: 400px;
+        }
+
+        .report-detail-cell details {
+            margin-top: 8px;
+        }
+
+        .report-detail-cell summary {
+            color: #a5b4fc;
+            cursor: pointer;
+            font-size: 12px;
+        }
+
+        .report-message,
+        .report-note-preview {
+            white-space: normal;
+            overflow-wrap: anywhere;
+            line-height: 1.5;
+        }
+
+        .report-user-email {
+            display: block;
+            color: #64748b;
+            font-size: 12px;
+            overflow-wrap: anywhere;
+        }
+
+        .report-status-badge {
+            display: inline-block;
+            padding: 5px 9px;
+            border-radius: 999px;
+            background: rgba(245, 158, 11, 0.12);
+            color: #fbbf24;
+            font-size: 12px;
+            font-weight: 700;
+        }
+
+        .report-status-badge.reviewed {
+            background: rgba(99, 102, 241, 0.15);
+            color: #a5b4fc;
+        }
+
+        .report-status-badge.resolved {
+            background: rgba(16, 185, 129, 0.15);
+            color: #34d399;
+        }
+
+        .report-update-form {
+            display: grid;
+            gap: 8px;
+            min-width: 170px;
+        }
+
+        .report-update-form textarea {
+            width: 100%;
+            resize: vertical;
+            box-sizing: border-box;
+        }
+
+        .report-action-btn,
+        .report-delete-btn {
+            min-height: 38px;
+            border-radius: 8px;
+            padding: 8px 10px;
+            font-weight: 700;
+            cursor: pointer;
+        }
+
+        .report-action-btn {
+            color: #fff;
+            background: linear-gradient(135deg, #6366f1, #4f46e5);
+            border: 0;
+        }
+
+        .report-delete-btn {
+            margin-top: 8px;
+            color: #f87171;
+            background: rgba(239, 68, 68, 0.12);
+            border: 1px solid rgba(239, 68, 68, 0.3);
+        }
+
+        .sr-only {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+        }
+
+        @media (max-width: 760px) {
+            .pro-topbar {
+                padding: 12px 16px;
+                gap: 10px;
+            }
+
+            .pro-logo {
+                gap: 8px;
+                font-size: 15px;
+            }
+
+            .pro-logo-icon {
+                width: 34px;
+                height: 34px;
+            }
+
+            .pro-badge {
+                font-size: 9px;
+                padding: 4px 6px;
+            }
+
+            .admin-profile {
+                display: none;
+            }
+
+            .pro-container {
+                margin: 22px auto;
+                padding: 0 14px 50px;
+            }
+
+            .pro-tabs-wrapper {
+                width: 100%;
+                box-sizing: border-box;
+                overflow-x: auto;
+                gap: 6px;
+                padding: 6px;
+            }
+
+            .pro-tab-btn {
+                flex: 0 0 auto;
+                white-space: nowrap;
+                padding: 10px 12px;
+                font-size: 12px;
+            }
+
+            .tab-pane.pro-card {
+                padding: 16px !important;
+            }
+
+            .report-table {
+                min-width: 920px;
+            }
+        }
+
+        @media (max-width: 400px) {
+            .pro-logo {
+                font-size: 13px;
+            }
+
+            .pro-badge {
+                display: none;
+            }
+
+            .pro-topbar > div:last-child > a {
+                padding: 8px 10px !important;
+            }
+        }
     </style>
 </head>
 <body>
@@ -357,7 +707,7 @@ $users_list = $conn->query("SELECT * FROM users ORDER BY id DESC");
             <span class="pro-badge">PRO v2.5</span>
         </div>
         <div style="display: flex; align-items: center; gap: 20px;">
-            <div style="text-align: right; display: none; @media(min-width: 768px){display:block;}">
+            <div class="admin-profile">
                 <span style="display: block; font-size: 14px; font-weight: 700; color: #fff;">Super Administrator</span>
                 <span style="font-size: 11px; color: #10b981; font-weight: 600;"><i class="fa-solid fa-circle" style="font-size: 8px;"></i> System Secure</span>
             </div>
@@ -385,14 +735,14 @@ $users_list = $conn->query("SELECT * FROM users ORDER BY id DESC");
         <?php if($msg != "" || isset($_GET['msg'])): ?>
             <div style="padding: 16px 20px; background: rgba(16,185,129,0.12); border: 1px solid rgba(16,185,129,0.35); color: #34d399; border-radius: 12px; margin-bottom: 30px; display: flex; align-items: center; gap: 12px; font-weight: 500;">
                 <i class="fa-solid fa-circle-check" style="font-size: 20px;"></i> 
-                <span><?= $msg ?: "Action performed successfully." ?></span>
+                <span><?= htmlspecialchars($msg ?: "Action performed successfully.", ENT_QUOTES, 'UTF-8') ?></span>
             </div>
         <?php endif; ?>
 
         <?php if($err != ""): ?>
             <div style="padding: 16px 20px; background: rgba(239,68,68,0.12); border: 1px solid rgba(239,68,68,0.35); color: #f87171; border-radius: 12px; margin-bottom: 30px; display: flex; align-items: center; gap: 12px; font-weight: 500;">
                 <i class="fa-solid fa-triangle-exclamation" style="font-size: 20px;"></i> 
-                <span><?= $err ?></span>
+                <span><?= htmlspecialchars($err, ENT_QUOTES, 'UTF-8') ?></span>
             </div>
         <?php endif; ?>
 
@@ -440,20 +790,23 @@ $users_list = $conn->query("SELECT * FROM users ORDER BY id DESC");
         </div>
 
         <!-- Pro Tab Navigation Bar -->
-        <div class="pro-tabs-wrapper">
-            <button onclick="switchTab('moviesTab', this)" class="pro-tab-btn active">
+        <div class="pro-tabs-wrapper" role="tablist" aria-label="Admin sections">
+            <button type="button" data-tab-target="moviesTab" onclick="switchTab('moviesTab', this)" class="pro-tab-btn <?= $active_tab === 'moviesTab' ? 'active' : '' ?>">
                 <i class="fa-solid fa-clapperboard"></i> Movies Catalog
             </button>
-            <button onclick="switchTab('bookingsTab', this)" class="pro-tab-btn">
+            <button type="button" data-tab-target="bookingsTab" onclick="switchTab('bookingsTab', this)" class="pro-tab-btn <?= $active_tab === 'bookingsTab' ? 'active' : '' ?>">
                 <i class="fa-solid fa-receipt"></i> Customer Bookings & Verification
             </button>
-            <button onclick="switchTab('usersTab', this)" class="pro-tab-btn">
+            <button type="button" data-tab-target="usersTab" onclick="switchTab('usersTab', this)" class="pro-tab-btn <?= $active_tab === 'usersTab' ? 'active' : '' ?>">
                 <i class="fa-solid fa-users"></i> Customer Accounts
+            </button>
+            <button type="button" data-tab-target="reportsTab" onclick="switchTab('reportsTab', this)" class="pro-tab-btn <?= $active_tab === 'reportsTab' ? 'active' : '' ?>">
+                <i class="fa-solid fa-flag"></i> User Reports
             </button>
         </div>
 
         <!-- TAB 1: MOVIES CATALOG -->
-        <div id="moviesTab" class="tab-pane pro-card" style="padding: 24px;">
+        <div id="moviesTab" class="tab-pane pro-card" style="padding: 24px;<?= $active_tab === 'moviesTab' ? '' : ' display:none;' ?>">
             <div class="table-responsive">
                 <table class="pro-table">
                     <thead>
@@ -492,9 +845,13 @@ $users_list = $conn->query("SELECT * FROM users ORDER BY id DESC");
                                         <button onclick='openEditModal(<?= json_encode($m) ?>)' class="btn btn-outline btn-sm" title="Edit Movie" style="border-radius: 8px; padding: 6px 12px;">
                                             <i class="fa-solid fa-pen-to-square"></i>
                                         </button>
-                                        <a href="dashboard.php?delete_movie=<?= $m['id'] ?>" class="btn btn-danger btn-sm" onclick="return confirm('Are you sure you want to delete this movie?');" title="Delete Movie" style="border-radius: 8px; padding: 6px 12px;">
-                                            <i class="fa-solid fa-trash-can"></i>
-                                        </a>
+                                        <form method="POST" style="display:inline;" onsubmit="return confirm('Are you sure you want to delete this movie?');">
+                                            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
+                                            <input type="hidden" name="movie_id" value="<?= (int)$m['id'] ?>">
+                                            <button type="submit" name="delete_movie" class="btn btn-danger btn-sm" title="Delete Movie" style="border-radius: 8px; padding: 6px 12px;">
+                                                <i class="fa-solid fa-trash-can"></i>
+                                            </button>
+                                        </form>
                                     </td>
                                 </tr>
                             <?php endwhile; ?>
@@ -507,7 +864,7 @@ $users_list = $conn->query("SELECT * FROM users ORDER BY id DESC");
         </div>
 
         <!-- TAB 2: CUSTOMER BOOKINGS & VERIFICATION -->
-        <div id="bookingsTab" class="tab-pane pro-card" style="padding: 30px; display: none;">
+        <div id="bookingsTab" class="tab-pane pro-card" style="padding: 30px;<?= $active_tab === 'bookingsTab' ? '' : ' display:none;' ?>">
             <div style="margin-bottom: 28px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 20px;">
                 <div style="position: relative; max-width: 400px; width: 100%;">
                     <i class="fa-solid fa-magnifying-glass" style="position: absolute; left: 16px; top: 50%; transform: translateY(-50%); color: #64748b; font-size: 14px;"></i>
@@ -574,6 +931,7 @@ $users_list = $conn->query("SELECT * FROM users ORDER BY id DESC");
                                     </td>
                                     <td>
                                         <form method="POST" style="margin: 0;">
+                                            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
                                             <input type="hidden" name="booking_id" value="<?= $b['id'] ?>">
                                             <select name="status" style="padding: 7px 12px; font-size: 12px; width: 120px; background: <?= $status_bg ?>; color: <?= $status_color ?>; border: 1px solid <?= $status_color ?>40; border-radius: 8px; font-weight: 700; outline: none; cursor: pointer;" onchange="this.form.submit();">
                                                 <option value="Success" <?= ($b['payment_status'] == 'Success') ? 'selected' : '' ?> style="background: #0f1420; color: #34d399;">Success</option>
@@ -606,7 +964,7 @@ $users_list = $conn->query("SELECT * FROM users ORDER BY id DESC");
         </div>
 
         <!-- TAB 3: REGISTERED CUSTOMERS -->
-        <div id="usersTab" class="tab-pane pro-card" style="padding: 24px; display: none;">
+        <div id="usersTab" class="tab-pane pro-card" style="padding: 24px;<?= $active_tab === 'usersTab' ? '' : ' display:none;' ?>">
             <div class="table-responsive">
                 <table class="pro-table">
                     <thead>
@@ -616,25 +974,133 @@ $users_list = $conn->query("SELECT * FROM users ORDER BY id DESC");
                             <th>Email Address</th>
                             <th>Phone</th>
                             <th>Registered Date</th>
+                            <th>Action</th>
                         </tr>
                     </thead>
                     <tbody>
                         <?php if($users_list && $users_list->num_rows > 0): ?>
                             <?php while($u = $users_list->fetch_assoc()): ?>
+                                <?php
+                                    $user_role = strtolower(trim((string)($u['role'] ?? '')));
+                                    $active_admin_identity = strtolower(trim((string)($_SESSION['admin_email'] ?? $_SESSION['admin_user'] ?? $_SESSION['admin'] ?? '')));
+                                    $user_identity_matches_admin = $active_admin_identity !== ''
+                                        && in_array($active_admin_identity, [strtolower((string)$u['email']), strtolower((string)$u['name'])], true);
+                                    $user_is_admin = !empty($u['is_admin'])
+                                        || in_array($user_role, ['admin', 'super_admin', 'administrator'], true)
+                                        || in_array((int)$u['id'], $protected_admin_user_ids, true)
+                                        || $user_identity_matches_admin;
+                                ?>
                                 <tr>
                                     <td><span style="color: #818cf8; font-weight: 700;">#<?= $u['id'] ?></span></td>
                                     <td><strong style="color: #fff;"><?= htmlspecialchars($u['name']) ?></strong></td>
                                     <td><?= htmlspecialchars($u['email']) ?></td>
                                     <td><span style="color: #38bdf8;"><?= htmlspecialchars($u['phone'] ?: 'N/A') ?></span></td>
                                     <td style="color: #94a3b8;"><?= date('M d, Y', strtotime($u['created_at'] ?? 'now')) ?></td>
+                                    <td>
+                                        <?php if ($user_is_admin): ?>
+                                            <span style="color:#94a3b8;">Protected admin</span>
+                                        <?php else: ?>
+                                            <form method="POST" onsubmit="return confirm('Delete this customer account and its booking history? This cannot be undone.');">
+                                                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
+                                                <input type="hidden" name="user_id" value="<?= (int)$u['id'] ?>">
+                                                <button type="submit" name="delete_user" class="btn btn-danger btn-sm" style="border-radius:8px; padding:8px 12px; background:rgba(239,68,68,0.15); color:#f87171; border:1px solid rgba(239,68,68,0.3); cursor:pointer;">
+                                                    <i class="fa-solid fa-trash-can"></i> Delete
+                                                </button>
+                                            </form>
+                                        <?php endif; ?>
+                                    </td>
                                 </tr>
                             <?php endwhile; ?>
                         <?php else: ?>
-                            <tr><td colspan="5" style="text-align: center; color: #94a3b8; padding: 50px;">No registered users found.</td></tr>
+                            <tr><td colspan="6" style="text-align: center; color: #94a3b8; padding: 50px;">No registered users found.</td></tr>
                         <?php endif; ?>
                     </tbody>
                 </table>
             </div>
+        </div>
+
+        <!-- TAB 4: USER REPORTS -->
+        <div id="reportsTab" class="tab-pane pro-card" style="padding:24px;<?= $active_tab === 'reportsTab' ? '' : ' display:none;' ?>">
+            <div class="reports-toolbar">
+                <div>
+                    <h2 style="margin:0 0 6px; color:#fff;">User Reports</h2>
+                    <p style="margin:0; color:#94a3b8;">Review customer-submitted issues and update their status.</p>
+                </div>
+                <label class="report-filter-label">Filter status
+                    <select id="reportStatusFilter" class="report-status-filter" onchange="filterReports()">
+                        <option value="all">All reports</option>
+                        <option value="pending">Pending</option>
+                        <option value="reviewed">Reviewed</option>
+                        <option value="resolved">Resolved</option>
+                    </select>
+                </label>
+            </div>
+            <div class="table-responsive report-table-wrap">
+                <table class="pro-table report-table" id="reportsTable">
+                    <thead>
+                        <tr>
+                            <th>ID</th>
+                            <th>Submitted By</th>
+                            <th>Subject &amp; Details</th>
+                            <th>Status</th>
+                            <th>Created</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <?php if ($reports_list && $reports_list->num_rows > 0): ?>
+                            <?php while ($report = $reports_list->fetch_assoc()):
+                                $report_status = in_array($report['status'], ['Pending', 'Reviewed', 'Resolved'], true) ? $report['status'] : 'Pending';
+                            ?>
+                                <tr data-report-status="<?= htmlspecialchars(strtolower($report_status), ENT_QUOTES, 'UTF-8') ?>">
+                                    <td>#<?= (int)$report['id'] ?></td>
+                                    <td>
+                                        <strong style="color:#fff;"><?= htmlspecialchars($report['user_name'] ?: 'Guest', ENT_QUOTES, 'UTF-8') ?></strong>
+                                        <?php if (!empty($report['user_email'])): ?>
+                                            <span class="report-user-email"><?= htmlspecialchars($report['user_email'], ENT_QUOTES, 'UTF-8') ?></span>
+                                        <?php endif; ?>
+                                    </td>
+                                    <td class="report-detail-cell">
+                                        <strong style="color:#e2e8f0;"><?= htmlspecialchars($report['subject'], ENT_QUOTES, 'UTF-8') ?></strong>
+                                        <details>
+                                            <summary>View full report</summary>
+                                            <p class="report-message"><?= nl2br(htmlspecialchars($report['message'], ENT_QUOTES, 'UTF-8')) ?></p>
+                                        </details>
+                                        <?php if (!empty($report['admin_note'])): ?>
+                                            <p class="report-note-preview"><strong>Admin note:</strong> <?= nl2br(htmlspecialchars($report['admin_note'], ENT_QUOTES, 'UTF-8')) ?></p>
+                                        <?php endif; ?>
+                                    </td>
+                                    <td><span class="report-status-badge <?= htmlspecialchars(strtolower($report_status), ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($report_status, ENT_QUOTES, 'UTF-8') ?></span></td>
+                                    <td><?= htmlspecialchars(date('M d, Y H:i', strtotime($report['created_at'])), ENT_QUOTES, 'UTF-8') ?></td>
+                                    <td>
+                                        <form method="POST" class="report-update-form">
+                                            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
+                                            <input type="hidden" name="report_id" value="<?= (int)$report['id'] ?>">
+                                            <label class="sr-only" for="report-status-<?= (int)$report['id'] ?>">Report status</label>
+                                            <select id="report-status-<?= (int)$report['id'] ?>" name="report_status" class="report-status-filter">
+                                                <?php foreach (['Pending', 'Reviewed', 'Resolved'] as $status_option): ?>
+                                                    <option value="<?= $status_option ?>" <?= $report_status === $status_option ? 'selected' : '' ?>><?= $status_option ?></option>
+                                                <?php endforeach; ?>
+                                            </select>
+                                            <label class="sr-only" for="report-note-<?= (int)$report['id'] ?>">Admin note</label>
+                                            <textarea id="report-note-<?= (int)$report['id'] ?>" name="admin_note" rows="2" placeholder="Optional admin note"><?= htmlspecialchars($report['admin_note'] ?? '', ENT_QUOTES, 'UTF-8') ?></textarea>
+                                            <button type="submit" name="update_report" class="report-action-btn">Save review</button>
+                                        </form>
+                                        <form method="POST" onsubmit="return confirm('Delete this report permanently?');">
+                                            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
+                                            <input type="hidden" name="report_id" value="<?= (int)$report['id'] ?>">
+                                            <button type="submit" name="delete_report" class="report-delete-btn"><i class="fa-solid fa-trash-can"></i> Delete</button>
+                                        </form>
+                                    </td>
+                                </tr>
+                            <?php endwhile; ?>
+                        <?php else: ?>
+                            <tr class="no-reports-row"><td colspan="6" style="text-align:center; color:#94a3b8; padding:50px;">No user reports have been submitted.</td></tr>
+                        <?php endif; ?>
+                    </tbody>
+                </table>
+            </div>
+            <p id="noFilteredReports" style="display:none; color:#94a3b8; padding:20px; text-align:center;">No reports match this status.</p>
         </div>
 
     </main>
@@ -666,6 +1132,7 @@ $users_list = $conn->query("SELECT * FROM users ORDER BY id DESC");
             </div>
 
             <form method="POST">
+                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:18px;">
                     <div class="form-group" style="grid-column:1/-1;">
                         <label class="form-label" style="color:#94a3b8; font-size:13px; font-weight:600;">Movie Title *</label>
@@ -727,6 +1194,7 @@ $users_list = $conn->query("SELECT * FROM users ORDER BY id DESC");
             </div>
 
             <form method="POST">
+                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
                 <input type="hidden" name="movie_id" id="edit_id">
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:18px;">
                     <div class="form-group" style="grid-column:1/-1;">
@@ -785,9 +1253,17 @@ $users_list = $conn->query("SELECT * FROM users ORDER BY id DESC");
         document.querySelectorAll('.tab-pane').forEach(p => p.style.display = 'none');
         document.querySelectorAll('.pro-tab-btn').forEach(b => {
             b.classList.remove('active');
+            b.setAttribute('aria-selected', 'false');
         });
         document.getElementById(tabId).style.display = 'block';
         btn.classList.add('active');
+        btn.setAttribute('aria-selected', 'true');
+    }
+
+    const initialTab = <?= json_encode($active_tab) ?>;
+    const initialTabButton = document.querySelector(`[data-tab-target="${initialTab}"]`);
+    if (initialTabButton) {
+        switchTab(initialTab, initialTabButton);
     }
 
     function openEditModal(movie) {
@@ -812,6 +1288,19 @@ $users_list = $conn->query("SELECT * FROM users ORDER BY id DESC");
             let text = row.innerText.toLowerCase();
             row.style.display = text.includes(filter) ? '' : 'none';
         });
+    }
+
+    function filterReports() {
+        const filter = document.getElementById('reportStatusFilter').value;
+        const rows = document.querySelectorAll('#reportsTable tbody tr[data-report-status]');
+        let visibleCount = 0;
+        rows.forEach((row) => {
+            const matches = filter === 'all' || row.dataset.reportStatus === filter;
+            row.style.display = matches ? '' : 'none';
+            if (matches) visibleCount++;
+        });
+        const emptyFilterMessage = document.getElementById('noFilteredReports');
+        emptyFilterMessage.style.display = rows.length > 0 && visibleCount === 0 ? 'block' : 'none';
     }
 
     function openScreenshotModal(imageUrl) {
