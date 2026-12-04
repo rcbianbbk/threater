@@ -1,5 +1,5 @@
 <?php
-$page_title = "Home - Now Showing";
+$page_title = "Cine-Hub";
 include 'db.php';
 date_default_timezone_set('Asia/Kathmandu');
 
