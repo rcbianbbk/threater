@@ -1,3 +1,4 @@
+
 <?php
 $page_title = "Book Tickets & Select Seats";
 include 'db.php';
@@ -20,6 +21,24 @@ $movie = ($movie_res && $movie_res->num_rows > 0) ? $movie_res->fetch_assoc() : 
 if (!$movie) {
     header("Location: index.php");
     exit();
+}
+
+$movie_status = strtolower(trim((string)($movie['status'] ?? '')));
+$is_upcoming = in_array($movie_status, ['coming_soon', 'coming soon', 'upcoming', 'pre_order', 'pre-order'], true);
+$release_date_label = '';
+if ($is_upcoming && !empty($movie['release_date'])) {
+    $release_timestamp = strtotime($movie['release_date']);
+    if ($release_timestamp !== false) {
+        $release_date_label = date('M j, Y', $release_timestamp);
+    }
+}
+$page_title = $is_upcoming ? 'Pre-Order Tickets' : 'Book Tickets & Select Seats';
+$booking_poster = trim((string)($movie['poster_url'] ?? ''));
+if ($booking_poster === '') {
+    $booking_poster = trim((string)($movie['poster_image'] ?? ''));
+}
+if ($booking_poster === '') {
+    $booking_poster = 'assets/images/movie-poster-placeholder.svg';
 }
 
 // Check user's previous total booked seats from database (lifetime history)
@@ -178,12 +197,16 @@ if (isset($_POST['confirm_booking'])) {
                 $confirmed_booking_id = $conn->insert_id;
                 
                 if ($total_amount <= 0) {
-                    $msg = "🎉 <strong>Congratulations and Thank You!</strong><br> तपाईंले यो बुकिङ पूर्ण रूपमा निःशुल्क (Free) प्राप्त गर्नुभएको छ।";
+                    $msg = $is_upcoming
+                        ? "🎉 <strong>Your pre-order is confirmed!</strong><br> तपाईंले यो प्रि-अर्डर पूर्ण रूपमा निःशुल्क (Free) प्राप्त गर्नुभएको छ।"
+                        : "🎉 <strong>Congratulations and Thank You!</strong><br> तपाईंले यो बुकिङ पूर्ण रूपमा निःशुल्क (Free) प्राप्त गर्नुभएको छ।";
                     if ($is_100_milestone) {
                         $msg .= "<br><span style='color: #fbbf24; font-weight: bold;'><i class='fa-solid fa-gift'></i> विशेष उपहार: १०० सिट पूरा भएकोमा १० दिनको फ्रि मेम्बरशिप र रु. ५०० को फुड भाउचर प्राप्त गर्नुभएको छ!</span>";
                     }
                 } else {
-                    $msg = "Ticket booked successfully! Ticket Code: <strong>$ticket_code</strong>";
+                    $msg = $is_upcoming
+                        ? "Pre-order placed successfully! Ticket Code: <strong>$ticket_code</strong>"
+                        : "Ticket booked successfully! Ticket Code: <strong>$ticket_code</strong>";
                 }
 
                 foreach ($seat_array as $st) {
@@ -411,7 +434,7 @@ body::before {
             <div style="width: 70px; height: 70px; border-radius: 50%; background: rgba(16, 185, 129, 0.2); color: #34d399; display: flex; align-items: center; justify-content: center; font-size: 32px; margin: 0 auto 20px;">
                 <i class="fa-solid fa-circle-check"></i>
             </div>
-            <h2 style="color: #fff; margin-bottom: 8px;">Booking Success!</h2>
+            <h2 style="color: #fff; margin-bottom: 8px;"><?= $is_upcoming ? 'Pre-Order Confirmed!' : 'Booking Success!' ?></h2>
             <div style="color: var(--text-muted); font-size: 15px; margin-bottom: 25px; line-height: 1.6;">
                 <?= $msg ?>
             </div>
@@ -421,6 +444,12 @@ body::before {
                     <span style="color: var(--text-dim);">Movie:</span>
                     <strong style="color: #fff;"><?= htmlspecialchars($movie['title']) ?></strong>
                 </div>
+                <?php if ($is_upcoming): ?>
+                    <div style="display: flex; justify-content: space-between; margin-bottom: 10px;">
+                        <span style="color: var(--text-dim);">Release Date:</span>
+                        <strong style="color: #fbbf24;"><?= htmlspecialchars($release_date_label ?: 'Coming Soon') ?></strong>
+                    </div>
+                <?php endif; ?>
                 <div style="display: flex; justify-content: space-between; margin-bottom: 10px;">
                     <span style="color: var(--text-dim);">Showtime:</span>
                     <strong style="color: var(--accent);"><?= htmlspecialchars($selected_showtime) ?></strong>
@@ -448,7 +477,7 @@ body::before {
 
         <div style="margin-bottom: 20px;">
             <a href="index.php" style="color: var(--text-muted); font-size: 14px; display: inline-flex; align-items: center; gap: 6px;">
-                <i class="fa-solid fa-arrow-left"></i> Back to Now Showing
+                <i class="fa-solid fa-arrow-left"></i> Back to Movies
             </a>
         </div>
 
@@ -475,18 +504,21 @@ body::before {
             </div>
         </div>
 
-        <div style="display: grid; grid-template-columns: 1fr 380px; gap: 30px; align-items: start;">
+        <div class="booking-layout">
             
             <!-- Left Column -->
             <div>
-                <div class="glass-card" style="padding: 22px; margin-bottom: 25px; display: flex; gap: 20px; align-items: center;">
-                    <img src="<?= htmlspecialchars($movie['poster_image'] ?: 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=400') ?>" alt="<?= htmlspecialchars($movie['title']) ?>" style="width: 75px; height: 110px; object-fit: cover; border-radius: 8px; border: 1px solid var(--border-color);">
-                    <div>
+                <div class="glass-card booking-movie-card" style="padding: 22px; margin-bottom: 25px; display: flex; gap: 20px; align-items: center;">
+                    <img src="<?= htmlspecialchars($booking_poster, ENT_QUOTES, 'UTF-8') ?>" onerror="this.onerror=null;this.src='assets/images/movie-poster-placeholder.svg'" alt="<?= htmlspecialchars($movie['title'], ENT_QUOTES, 'UTF-8') ?>" style="width: 75px; height: 110px; object-fit: cover; border-radius: 8px; border: 1px solid var(--border-color);">
+                    <div class="booking-movie-copy">
                         <span class="badge-status" style="font-size: 11px; padding: 2px 8px; margin-bottom: 6px; display: inline-block;">Screen 1 • Laser 4K</span>
                         <h2 style="font-size: 22px; margin-bottom: 4px;"><?= htmlspecialchars($movie['title']) ?></h2>
                         <p style="color: var(--text-muted); font-size: 13px;">
                             <?= htmlspecialchars($movie['genre']) ?> • <?= $movie['duration'] ?> Mins • <span style="color: #fbbf24;"><i class="fa-solid fa-star"></i> <?= $movie['rating'] ?: 4.5 ?></span>
                         </p>
+                        <?php if ($is_upcoming): ?>
+                            <p class="booking-preorder-note"><i class="fa-solid fa-calendar-check"></i> PRE-ORDER<?= $release_date_label ? ' · Releases ' . htmlspecialchars($release_date_label) : ' · Coming Soon' ?></p>
+                        <?php endif; ?>
                     </div>
                 </div>
 
@@ -608,7 +640,7 @@ body::before {
                         <!-- Payment Box -->
                         <div id="paymentBoxContainer" style="background: rgba(9, 13, 22, 0.8); border-radius: var(--radius-md); padding: 16px; border: 1px solid var(--border-color); margin-bottom: 18px; text-align: center;">
                             <p style="font-size: 13px; font-weight: 700; color: #38bdf8; margin-bottom: 10px;">
-                                <i class="fa-solid fa-qrcode"></i> Choose Payment & Scan QR
+                                <i class="fa-solid fa-qrcode"></i> <?= $is_upcoming ? 'Pre-Order Payment & Scan QR' : 'Choose Payment & Scan QR' ?>
                             </p>
                             
                             <div style="display: flex; gap: 8px; margin-bottom: 12px;">
@@ -649,6 +681,7 @@ body::before {
 const basePrice = <?= floatval($movie['price']) ?>;
 const vipExtraFee = <?= floatval($vip_extra_fee) ?>;
 const prevBookedCount = <?= intval($prev_booked_seats_count) ?>;
+const isPreOrder = <?= $is_upcoming ? 'true' : 'false' ?>;
 let selectedSeats = [];
 
 function switchPaymentGateway(gateway) {
@@ -705,7 +738,9 @@ function updateSummary() {
         paymentBoxContainer.style.display = 'block';
         screenshotInput.required = true;
         btnSubmit.disabled = true;
-        btnSubmit.innerHTML = '<i class="fa-solid fa-lock"></i> Select Seats to Proceed';
+        btnSubmit.innerHTML = isPreOrder
+            ? '<i class="fa-solid fa-lock"></i> Select Seats to Pre-Order'
+            : '<i class="fa-solid fa-lock"></i> Select Seats to Proceed';
         btnSubmit.classList.remove('btn-accent');
         btnSubmit.classList.add('btn-outline');
     } else {
@@ -760,11 +795,15 @@ function updateSummary() {
         if (finalTotal <= 0) {
             paymentBoxContainer.style.display = 'none';
             screenshotInput.required = false;
-            btnSubmit.innerHTML = `<i class="fa-solid fa-circle-check"></i> Confirm Free Booking`;
+            btnSubmit.innerHTML = isPreOrder
+                ? `<i class="fa-solid fa-circle-check"></i> Confirm Free Pre-Order`
+                : `<i class="fa-solid fa-circle-check"></i> Confirm Free Booking`;
         } else {
             paymentBoxContainer.style.display = 'block';
             screenshotInput.required = true;
-            btnSubmit.innerHTML = `<i class="fa-solid fa-circle-check"></i> Upload SS & Confirm Rs. ${totalStr}`;
+            btnSubmit.innerHTML = isPreOrder
+                ? `<i class="fa-solid fa-circle-check"></i> Upload SS & Pre-Order Rs. ${totalStr}`
+                : `<i class="fa-solid fa-circle-check"></i> Upload SS & Confirm Rs. ${totalStr}`;
         }
 
         btnSubmit.classList.remove('btn-outline');
