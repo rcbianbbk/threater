@@ -5,6 +5,7 @@ include 'db.php';
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
+theaterRequireActiveUser($conn);
 
 // Ensure user is logged in
 if (!isset($_SESSION['user_id'])) {
@@ -14,13 +15,33 @@ if (!isset($_SESSION['user_id'])) {
 
 $user_id = intval($_SESSION['user_id']);
 
-$bookings_res = $conn->query("
+$bookings_stmt = $conn->prepare("
     SELECT b.*, m.title as movie_title, m.poster_image, m.duration, m.genre 
     FROM bookings b
     JOIN movies m ON b.movie_id = m.id
-    WHERE b.user_id = $user_id
+    WHERE b.user_id = ?
+      AND LOWER(TRIM(COALESCE(b.status, ''))) NOT IN ('cancelled', 'canceled')
+      AND LOWER(TRIM(COALESCE(b.payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')
     ORDER BY b.id DESC
 ");
+$bookings_stmt->bind_param("i", $user_id);
+$bookings_stmt->execute();
+$bookings_res = $bookings_stmt->get_result();
+
+$cancelled_stmt = $conn->prepare("
+    SELECT b.*, m.title AS movie_title, m.poster_image, m.duration, m.genre
+    FROM bookings b
+    JOIN movies m ON b.movie_id = m.id
+    WHERE b.user_id = ?
+      AND (
+        LOWER(TRIM(COALESCE(b.status, ''))) IN ('cancelled', 'canceled')
+        OR LOWER(TRIM(COALESCE(b.payment_status, ''))) IN ('cancelled', 'canceled', 'refund', 'refunded')
+      )
+    ORDER BY b.id DESC
+");
+$cancelled_stmt->bind_param("i", $user_id);
+$cancelled_stmt->execute();
+$cancelled_bookings_res = $cancelled_stmt->get_result();
 
 include 'includes/header.php';
 ?>
@@ -42,6 +63,7 @@ include 'includes/header.php';
             <?php while($b = $bookings_res->fetch_assoc()): 
                 $ticket_code = $b['ticket_code'] ?: ('CW-' . str_pad($b['id'], 6, '0', STR_PAD_LEFT));
                 $poster = !empty($b['poster_image']) ? $b['poster_image'] : 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=400';
+                $payment_status = ucfirst(strtolower(trim((string)($b['payment_status'] ?? 'success'))));
             ?>
                 <div class="glass-card" style="border-radius: var(--radius-lg); overflow: hidden; display: flex; flex-direction: column;">
                     
@@ -50,8 +72,8 @@ include 'includes/header.php';
                         <span style="font-size: 11px; font-weight: 700; color: #818cf8; letter-spacing: 1px;">
                             <i class="fa-solid fa-ticket"></i> <?= htmlspecialchars($ticket_code) ?>
                         </span>
-                        <span class="badge-status" style="background: rgba(16,185,129,0.2); color: #34d399; border: 1px solid rgba(16,185,129,0.4); font-size: 11px;">
-                            <i class="fa-solid fa-circle-check" style="font-size: 10px;"></i> <?= htmlspecialchars($b['payment_status'] ?? 'Success') ?>
+                        <span class="booking-status-badge <?= in_array($payment_status, ['Success', 'Verified'], true) ? 'active' : 'payment' ?>">
+                            <i class="fa-solid <?= in_array($payment_status, ['Success', 'Verified'], true) ? 'fa-circle-check' : 'fa-clock' ?>" style="font-size:10px;"></i> <?= htmlspecialchars($payment_status, ENT_QUOTES, 'UTF-8') ?>
                         </span>
                     </div>
 
@@ -105,6 +127,36 @@ include 'includes/header.php';
                 <i class="fa-solid fa-clapperboard"></i> Browse Now Showing
             </a>
         </div>
+    <?php endif; ?>
+
+    <?php if ($cancelled_bookings_res && $cancelled_bookings_res->num_rows > 0): ?>
+        <details class="cancelled-history">
+            <summary><i class="fa-solid fa-clock-rotate-left"></i> Cancelled &amp; Refunded History (<?= (int)$cancelled_bookings_res->num_rows ?>)</summary>
+            <div class="table-responsive" style="margin-top:14px;">
+                <table class="custom-table cancelled-history-table">
+                    <thead>
+                        <tr><th>Ticket</th><th>Movie</th><th>Seats</th><th>Payment</th><th>Amount</th><th>Date</th></tr>
+                    </thead>
+                    <tbody>
+                        <?php while ($cancelled = $cancelled_bookings_res->fetch_assoc()):
+                            $cancelled_ticket_code = $cancelled['ticket_code'] ?: ('CW-' . str_pad($cancelled['id'], 6, '0', STR_PAD_LEFT));
+                            $refund_status = in_array(strtolower(trim((string)($cancelled['payment_status'] ?? ''))), ['refund', 'refunded', 'cancelled', 'canceled'], true)
+                                ? 'Refunded'
+                                : 'Refund pending';
+                        ?>
+                            <tr>
+                                <td><?= htmlspecialchars($cancelled_ticket_code, ENT_QUOTES, 'UTF-8') ?></td>
+                                <td><?= htmlspecialchars($cancelled['movie_title'], ENT_QUOTES, 'UTF-8') ?></td>
+                                <td><?= htmlspecialchars($cancelled['seat_number'], ENT_QUOTES, 'UTF-8') ?></td>
+                                <td><span class="booking-status-badge cancelled"><?= htmlspecialchars($refund_status, ENT_QUOTES, 'UTF-8') ?></span></td>
+                                <td>Rs. <?= number_format((float)($cancelled['total_amount'] ?? 0), 2) ?></td>
+                                <td><?= htmlspecialchars(date('M d, Y', strtotime($cancelled['booking_date'] ?? 'now')), ENT_QUOTES, 'UTF-8') ?></td>
+                            </tr>
+                        <?php endwhile; ?>
+                    </tbody>
+                </table>
+            </div>
+        </details>
     <?php endif; ?>
 
 </main>

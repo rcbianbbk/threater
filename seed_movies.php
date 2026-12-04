@@ -2,7 +2,7 @@
 include __DIR__ . '/db.php';
 
 $default_show_times = '11:00 AM, 02:30 PM, 06:00 PM, 09:00 PM';
-// Leave trailer URLs empty until an official video can be verified; updates preserve existing trailer links.
+// Use a YouTube trailer search link until a direct video URL is available.
 $movies = [
     [
         'title' => 'Ramayana',
@@ -188,6 +188,13 @@ $movies = [
     ],
 ];
 
+foreach ($movies as &$movie) {
+    if (empty($movie['trailer_url'])) {
+        $movie['trailer_url'] = 'https://www.youtube.com/results?search_query=' . rawurlencode($movie['title'] . ' official trailer');
+    }
+}
+unset($movie);
+
 $find_stmt = $conn->prepare('SELECT id FROM movies WHERE title = ? LIMIT 1');
 $insert_stmt = $conn->prepare(
     'INSERT INTO movies
@@ -197,7 +204,7 @@ $insert_stmt = $conn->prepare(
 $update_stmt = $conn->prepare(
     'UPDATE movies
      SET genre = ?, language = ?, duration = ?, release_date = ?, description = ?, rating = ?, price = ?,
-         show_times = ?, poster_url = ?, trailer_url = COALESCE(NULLIF(?, \'\'), trailer_url), status = ?, poster_image = ?
+         show_times = ?, poster_url = ?, trailer_url = CASE WHEN trailer_url IS NULL OR TRIM(trailer_url) = \'\' THEN ? ELSE trailer_url END, status = ?, poster_image = ?
      WHERE id = ?'
 );
 

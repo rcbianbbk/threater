@@ -10,17 +10,17 @@ if (empty($userMessage)) {
     exit;
 }
 
-// Your Gemini API Key (Yeta timro API key paste gara)
+// Set your Gemini API key in the server configuration.
 $apiKey = "YOUR_GEMINI_API_KEY_HERE"; 
 
 $url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" . $apiKey;
 
-// System instruction to make it act like CineWorld Concierge
+// Configure the chatbot as the theater's customer support assistant.
 $payload = [
     "contents" => [
         [
             "parts" => [
-                ["text" => "You are CineWorld Concierge, a VIP Box Office Support chatbot for a cinema located at Durbar Marg, Kathmandu, Nepal. Answer the user's question politely in Nepali and English regarding movies, ticket booking, payment methods (easeva/khalti), refunds, and location. User's question: " . $userMessage]
+                ["text" => "You are CineWorld Concierge, a customer support chatbot for a cinema located at Durbar Marg, Kathmandu, Nepal. Answer politely in natural English about movies, ticket booking, payment methods (eSewa/Khalti), refunds, and location. User's question: " . $userMessage]
             ]
         ]
     ]

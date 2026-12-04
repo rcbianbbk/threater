@@ -5,6 +5,7 @@ include 'db.php';
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
+theaterRequireActiveUser($conn);
 
 $booking_id = intval($_GET['id'] ?? 0);
 
@@ -37,6 +38,11 @@ if (!isset($_SESSION['admin']) && (!isset($_SESSION['user_id']) || $_SESSION['us
     exit();
 }
 
+$ticket_cancelled = theaterBookingIsCancelled($booking);
+$ticket_payment_status = strtolower(trim((string)($booking['payment_status'] ?? 'success')));
+$ticket_payment_label = in_array($ticket_payment_status, ['refund', 'refunded'], true)
+    ? 'Refunded'
+    : ucfirst($ticket_payment_status);
 $ticket_code = $booking['ticket_code'] ?: ('CW-' . str_pad($booking['id'], 6, '0', STR_PAD_LEFT));
 $qr_data = "CINEMA_WORLD_TICKET|" . $ticket_code . "|MOVIE:" . $booking['movie_title'] . "|SEATS:" . $booking['seat_number'] . "|USER:" . $booking['user_name'];
 $poster = !empty($booking['poster_image']) ? $booking['poster_image'] : 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=500';
@@ -254,7 +260,10 @@ $poster = !empty($booking['poster_image']) ? $booking['poster_image'] : 'https:/
                 </div>
                 <div class="detail-cell">
                     <small>Payment Status</small>
-                    <strong style="color: #34d399;"><i class="fa-solid fa-circle-check" style="font-size: 12px;"></i> <?= htmlspecialchars($booking['payment_status'] ?? 'Success') ?></strong>
+                    <strong class="booking-status-badge <?= $ticket_cancelled ? 'cancelled' : (in_array($ticket_payment_label, ['Success', 'Verified'], true) ? 'active' : 'payment') ?>">
+                        <i class="fa-solid <?= $ticket_cancelled ? 'fa-circle-xmark' : 'fa-circle-check' ?>" style="font-size:12px;"></i>
+                        <?= $ticket_cancelled ? 'Cancelled · ' : '' ?><?= htmlspecialchars($ticket_payment_label, ENT_QUOTES, 'UTF-8') ?>
+                    </strong>
                 </div>
                 <div class="detail-cell">
                     <small>Booking Date</small>

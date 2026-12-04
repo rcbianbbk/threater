@@ -25,8 +25,7 @@
         <!-- Chat Messages Area (Scrollable Feed) -->
         <div id="chatMessages" style="flex: 1; padding: 15px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; font-size: 13px; color: #fff;">
             <div style="background: rgba(255,255,255,0.08); padding: 12px 14px; border-radius: 12px; border-left: 3px solid #dc2626; max-width: 85%; align-self: flex-start; line-height: 1.4;">
-                नमस्ते! 👋 म CineWorld Concierge हुँ। सिनेमा, टिकट मूल्य वा हलको बारेमा केही सोध्नुपर्छ कि?<br><br>
-                Hello! 👋 I am CineWorld Concierge. How can I help you today regarding movies or tickets?
+                Hello! 👋 I am CineWorld Concierge. How can I help you with movies, tickets, or theater information today?
             </div>
         </div>
 

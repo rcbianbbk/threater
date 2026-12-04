@@ -5,6 +5,7 @@ include 'db.php';
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
+theaterRequireActiveUser($conn);
 
 // If already logged in, redirect home
 if (isset($_SESSION['user_id'])) {
@@ -12,7 +13,11 @@ if (isset($_SESSION['user_id'])) {
     exit();
 }
 
-$error = "";
+$error_messages = [
+    'account_suspended' => 'This account has been suspended. Contact the theater administrator for assistance.',
+    'account_unavailable' => 'This account is no longer available. Please contact the theater administrator.',
+];
+$error = $error_messages[$_GET['error'] ?? ''] ?? '';
 $redirect = $_GET['redirect'] ?? 'index.php';
 
 if (isset($_POST['login'])) {
@@ -26,11 +31,15 @@ if (isset($_POST['login'])) {
 
     if ($row = $result->fetch_assoc()) {
         if (password_verify($password, $row['password'])) {
-            $_SESSION['user_id'] = $row['id'];
-            $_SESSION['user_name'] = $row['name'];
-            
-            header("Location: " . $redirect);
-            exit();
+            if (strtolower(trim((string)$row['account_status'])) !== 'active') {
+                $error = 'This account has been suspended. Contact the theater administrator for assistance.';
+            } else {
+                $_SESSION['user_id'] = $row['id'];
+                $_SESSION['user_name'] = $row['name'];
+
+                header("Location: " . $redirect);
+                exit();
+            }
         } else {
             $error = "Invalid password. Please check your credentials.";
         }
@@ -44,6 +53,22 @@ if (isset($_POST['login'])) {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <script>
+        (function () {
+            var preference = 'system';
+            try {
+                var stored = localStorage.getItem('theater-theme');
+                if (['system', 'light', 'dark'].indexOf(stored) !== -1) preference = stored;
+            } catch (error) {
+                preference = 'system';
+            }
+            var dark = preference === 'dark'
+                || (preference === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+            document.documentElement.dataset.themePreference = preference;
+            document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+        })();
+    </script>
+    <script defer src="assets/js/theme-switcher.js"></script>
     <title>Customer Login - Cinema World</title>
     <!-- Google Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -55,7 +80,13 @@ if (isset($_POST['login'])) {
 <body style="display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 20px;">
 
     <div class="glass-card" style="width: 100%; max-width: 440px; padding: 40px 35px;">
-        
+        <label class="sr-only" for="customerLoginTheme">Color theme</label>
+        <select id="customerLoginTheme" class="theme-selector" data-theme-select aria-label="Color theme" style="display:block; margin:0 0 18px auto;">
+            <option value="system">System</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+        </select>
+
         <div style="text-align: center; margin-bottom: 28px;">
             <a href="index.php" class="brand-logo" style="justify-content: center; margin-bottom: 12px;">
                 <i class="fa-solid fa-film" style="color: #6366f1;"></i>
@@ -73,7 +104,7 @@ if (isset($_POST['login'])) {
 
         <?php if(!empty($error)): ?>
             <div class="alert alert-danger">
-                <i class="fa-solid fa-triangle-exclamation"></i> <?= $error ?>
+                <i class="fa-solid fa-triangle-exclamation"></i> <?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?>
             </div>
         <?php endif; ?>
 

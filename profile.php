@@ -5,6 +5,7 @@ include 'db.php';
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
+theaterRequireActiveUser($conn);
 
 if (!isset($_SESSION['user_id'])) {
     header("Location: user_login.php");
@@ -77,8 +78,16 @@ $user = $stmt->get_result()->fetch_assoc();
 $user_initial = strtoupper(substr(trim($user['name']), 0, 1));
 
 // User stats
-$stats_res = $conn->query("SELECT COUNT(*) as total_bookings, COALESCE(SUM(total_amount), 0) as total_spent FROM bookings WHERE user_id = $user_id");
-$stats = $stats_res ? $stats_res->fetch_assoc() : ['total_bookings' => 0, 'total_spent' => 0];
+$stats_stmt = $conn->prepare("
+    SELECT COUNT(*) AS total_bookings, COALESCE(SUM(total_amount), 0) AS total_spent
+    FROM bookings
+    WHERE user_id = ?
+      AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled')
+      AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')
+");
+$stats_stmt->bind_param("i", $user_id);
+$stats_stmt->execute();
+$stats = $stats_stmt->get_result()->fetch_assoc() ?: ['total_bookings' => 0, 'total_spent' => 0];
 
 include 'includes/header.php';
 ?>

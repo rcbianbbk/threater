@@ -3,13 +3,12 @@ session_start();
 include 'db.php';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    // युजरले इन्पुट गरेको डेटा सुरक्षित रूपमा लिने
+    // Read the submitted credentials.
     $email = trim($_POST['email'] ?? '');
     $password = $_POST['password'] ?? '';
 
     if (!empty($email) && !empty($password)) {
-        // डेटाबेसबाट प्रयोगकर्ता खोज्ने (तपाईंको टेबलको नाम 'users' वा आवश्यकता अनुसार मिलाउनुहोला)
-        $stmt = $conn->prepare("SELECT id, name, password FROM users WHERE email = ?");
+        $stmt = $conn->prepare("SELECT id, name, password, account_status FROM users WHERE email = ?");
         $stmt->bind_param("s", $email);
         $stmt->execute();
         $result = $stmt->get_result();
@@ -17,33 +16,37 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($result && $result->num_rows === 1) {
             $user = $result->fetch_assoc();
             
-            // पासवर्ड जाँच गर्ने (password_verify वा साधारण म्याच)
+            // Support hashed and legacy plain-text passwords.
             if (password_verify($password, $user['password']) || $password === $user['password']) {
-                // लगइन सफल भएपछि सेसन सेट गर्ने
+                if (strtolower(trim((string)$user['account_status'])) !== 'active') {
+                    header("Location: login.php?error=account_suspended");
+                    exit();
+                }
+                // Start the authenticated customer session.
                 $_SESSION['user_id'] = $user['id'];
                 $_SESSION['user_name'] = $user['name'];
                 
-                // होमपेज वा ड्यासबोर्डमा रिडिरेक्ट गर्ने
+                // Redirect to the storefront after login.
                 header("Location: index.php");
                 exit();
             } else {
-                // गलत पासवर्ड भएमा
+                // Redirect with a generic invalid-password error.
                 header("Location: login.php?error=invalid_password");
                 exit();
             }
         } else {
-            // इमेल फेला नपरेमा
+            // Redirect when no account matches the email.
             header("Location: login.php?error=user_not_found");
             exit();
         }
         $stmt->close();
     } else {
-        // खाली क्षेत्रहरू भएमा
+        // Require both credentials.
         header("Location: login.php?error=empty_fields");
         exit();
     }
 } else {
-    // डायरेक्ट यो फाइल खोलेमा लगइन पेजमा पठाउने
+    // Send direct requests to the login page.
     header("Location: login.php");
     exit();
 }

@@ -2,10 +2,12 @@
 <?php
 $page_title = "Book Tickets & Select Seats";
 include 'db.php';
+date_default_timezone_set('Asia/Kathmandu');
 
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
+theaterRequireActiveUser($conn);
 
 // User must be logged in to book seats
 if (!isset($_SESSION['user_id'])) {
@@ -23,8 +25,55 @@ if (!$movie) {
     exit();
 }
 
+$theater_timezone = new DateTimeZone('Asia/Kathmandu');
+$theater_now = new DateTimeImmutable('now', $theater_timezone);
+$today = $theater_now->format('Y-m-d');
 $movie_status = strtolower(trim((string)($movie['status'] ?? '')));
-$is_upcoming = in_array($movie_status, ['coming_soon', 'coming soon', 'upcoming', 'pre_order', 'pre-order'], true);
+$is_upcoming = in_array($movie_status, ['coming_soon', 'coming soon', 'coming-soon', 'upcoming', 'pre_order', 'pre-order'], true)
+    || (!empty($movie['release_date']) && $movie['release_date'] > $today);
+$is_archived = in_array($movie_status, ['past', 'previous', 'previous_movie', 'archived', 'expired'], true)
+    || (!empty($movie['release_date']) && $movie['release_date'] < $today);
+$all_showtimes = array_values(array_filter(array_map('trim', explode(',', $movie['show_times'] ?: '10:30 AM, 02:00 PM, 05:30 PM, 08:45 PM'))));
+$available_times = $all_showtimes;
+$valid_today_showtime_found = false;
+$all_today_showtimes_passed = true;
+if (!$is_upcoming && !$is_archived) {
+    $available_times = [];
+    foreach ($all_showtimes as $showtime) {
+        $showtime_passed = theaterShowtimeHasPassed($showtime, $theater_now);
+        if ($showtime_passed !== null) {
+            $valid_today_showtime_found = true;
+            if (!$showtime_passed) {
+                $all_today_showtimes_passed = false;
+                $available_times[] = $showtime;
+            }
+        } else {
+            $all_today_showtimes_passed = false;
+            $available_times[] = $showtime;
+        }
+    }
+}
+$today_screenings_expired = !$is_upcoming && !$is_archived && $valid_today_showtime_found && $all_today_showtimes_passed;
+
+if ($is_archived || $today_screenings_expired) {
+    http_response_code($is_archived ? 410 : 409);
+    include 'includes/header.php';
+    ?>
+    <main class="container" style="min-height:55vh; display:grid; place-items:center; padding-top:40px; padding-bottom:40px;">
+        <section class="glass-card" style="width:min(100%,620px); padding:30px; text-align:center; border:1px solid rgba(239,68,68,.3);">
+            <i class="fa-solid fa-calendar-xmark" style="font-size:38px; color:#ef4444; margin-bottom:15px;"></i>
+            <h1 style="font-size:24px; margin-bottom:10px;">This screening is no longer available</h1>
+            <p style="color:var(--text-muted); line-height:1.6; margin-bottom:20px;">
+                <?= $today_screenings_expired ? 'All showtimes for today have passed. Please check back for the next screening.' : 'This movie has moved to Previous Movies and cannot be booked.' ?>
+            </p>
+            <a href="index.php#movies" class="btn btn-accent">Browse available movies</a>
+        </section>
+    </main>
+    <?php
+    include 'includes/footer.php';
+    exit();
+}
+
 $release_date_label = '';
 if ($is_upcoming && !empty($movie['release_date'])) {
     $release_timestamp = strtotime($movie['release_date']);
@@ -43,7 +92,7 @@ if ($booking_poster === '') {
 
 // Check user's previous total booked seats from database (lifetime history)
 $prev_booked_seats_count = 0;
-$history_stmt = $conn->prepare("SELECT seat_number FROM bookings WHERE user_id = ? AND payment_status != 'Cancelled'");
+$history_stmt = $conn->prepare("SELECT seat_number FROM bookings WHERE user_id = ? AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled') AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')");
 if ($history_stmt) {
     $history_stmt->bind_param("i", $user_id);
     $history_stmt->execute();
@@ -58,17 +107,17 @@ if ($history_stmt) {
     }
 }
 
-// Selected showtime (defaults to first available)
-$available_times = array_map('trim', explode(',', $movie['show_times'] ?: '10:30 AM, 02:00 PM, 05:30 PM, 08:45 PM'));
+$submitted_showtime = trim((string)($_POST['show_time'] ?? ''));
+$invalid_submitted_showtime = isset($_POST['confirm_booking']) && !in_array($submitted_showtime, $available_times, true);
 $selected_showtime = $_POST['show_time'] ?? $_GET['show_time'] ?? ($available_times[0] ?? '05:30 PM');
 
-if (!in_array($selected_showtime, $available_times)) {
-    $selected_showtime = $available_times[0];
+if (!in_array($selected_showtime, $available_times, true)) {
+    $selected_showtime = $available_times[0] ?? '05:30 PM';
 }
 
 // Booked Seats for this movie & showtime (Hall occupancy check)
 $booked_seats = [];
-$stmt_seats = $conn->prepare("SELECT seat_number FROM bookings WHERE movie_id = ? AND show_time = ? AND payment_status != 'Cancelled'");
+$stmt_seats = $conn->prepare("SELECT seat_number FROM bookings WHERE movie_id = ? AND show_time = ? AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled') AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')");
 $stmt_seats->bind_param("is", $movie_id, $selected_showtime);
 $stmt_seats->execute();
 $res = $stmt_seats->get_result();
@@ -86,14 +135,14 @@ if ($res) {
 }
 
 $msg = "";
-$err = "";
+$err = $invalid_submitted_showtime ? "That showtime has already passed. Please select a remaining screening." : "";
 $confirmed_booking_id = null;
 
 // VIP Extra Charge per seat
 $vip_extra_fee = 150.00;
 
 // Handle Booking Form Submission
-if (isset($_POST['confirm_booking'])) {
+if (isset($_POST['confirm_booking']) && !$invalid_submitted_showtime) {
     $selected_seats_raw = trim($_POST['selected_seats'] ?? '');
     $selected_showtime = trim($_POST['show_time'] ?? $available_times[0]);
     $payment_method = trim($_POST['payment_method'] ?? 'eSewa');
@@ -162,7 +211,7 @@ if (isset($_POST['confirm_booking'])) {
     } elseif ($err === "") {
         // Re-verify booked seats securely in hall
         $fresh_booked_seats = [];
-        $stmt_check = $conn->prepare("SELECT seat_number FROM bookings WHERE movie_id = ? AND show_time = ? AND payment_status != 'Cancelled'");
+        $stmt_check = $conn->prepare("SELECT seat_number FROM bookings WHERE movie_id = ? AND show_time = ? AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled') AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')");
         $stmt_check->bind_param("is", $movie_id, $selected_showtime);
         $stmt_check->execute();
         $check_res = $stmt_check->get_result();

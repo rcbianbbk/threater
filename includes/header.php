@@ -1,11 +1,12 @@
 <?php
-// 1. नेपालको समय (Nepal Time Zone) सेट गर्ने
+// Use Nepal Standard Time for theater dates and notifications.
 date_default_timezone_set('Asia/Kathmandu');
 
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 include_once __DIR__ . '/../db.php';
+theaterRequireActiveUser($conn);
 
 $admin_login_error = "";
 $user_login_error = "";
@@ -67,10 +68,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['popup_user_login'])) 
         if ($res && $res->num_rows > 0) {
             $user = $res->fetch_assoc();
             if (password_verify($password, $user['password']) || $password === $user['password']) {
-                $_SESSION['user_id'] = $user['id'];
-                $_SESSION['user_name'] = $user['name'];
-                header("Location: " . $_SERVER['PHP_SELF']);
-                exit();
+                if (strtolower(trim((string)$user['account_status'])) !== 'active') {
+                    $user_login_error = "This account has been suspended. Contact the theater administrator for assistance.";
+                } else {
+                    $_SESSION['user_id'] = $user['id'];
+                    $_SESSION['user_name'] = $user['name'];
+                    header("Location: " . $_SERVER['PHP_SELF']);
+                    exit();
+                }
             } else {
                 $user_login_error = "Invalid password!";
             }
@@ -130,7 +135,7 @@ if ($ann_res && $ann_res->num_rows > 0) {
     $ann_row = $ann_res->fetch_assoc();
     $announcement_message = $ann_row['message'];
 } else {
-    $announcement_message = "🎬 नयाँ मुभीहरू थपिएका छन्! आजै आफ्नो मनपर्ने सिट बुक गर्नुहोस् र विशेष छुट पाउनुहोस्!";
+    $announcement_message = "🎬 New movies have arrived! Book your favorite seats today and enjoy a special offer.";
 }
 
 // Fetch User Notifications & Unread Count for Bell Dropdown
@@ -156,6 +161,22 @@ $current_script = basename($_SERVER['PHP_SELF']);
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <script>
+        (function () {
+            var preference = 'system';
+            try {
+                var stored = localStorage.getItem('theater-theme');
+                if (['system', 'light', 'dark'].indexOf(stored) !== -1) preference = stored;
+            } catch (error) {
+                preference = 'system';
+            }
+            var dark = preference === 'dark'
+                || (preference === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+            document.documentElement.dataset.themePreference = preference;
+            document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+        })();
+    </script>
+    <script defer src="assets/js/theme-switcher.js"></script>
     <title><?= isset($page_title) ? htmlspecialchars($page_title) . ' - Luxury Cinema' : 'VIP Cinema Experience' ?></title>
     <!-- Google Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -178,7 +199,7 @@ $current_script = basename($_SERVER['PHP_SELF']);
         </div>
     </div>
 
-    <!-- Luxury VIP Navigation Bar (Overflow visible हटाइएको ताकि ड्रपडाउन नबाधिओस्) -->
+    <!-- Luxury VIP navigation with visible overflow for dropdown menus. -->
     <header style="background: rgba(7, 7, 7, 0.95); border-bottom: 1px solid rgba(212, 175, 55, 0.2); position: sticky; top: 0; z-index: 1000; backdrop-filter: blur(12px); box-shadow: 0 10px 30px rgba(0,0,0,0.8); overflow: visible !important;">
         <nav class="navbar" aria-label="Primary navigation" style="display: flex; justify-content: space-between; align-items: center; padding: 16px 35px; max-width: 1400px; margin: 0 auto; overflow: visible !important;">
             
@@ -211,6 +232,14 @@ $current_script = basename($_SERVER['PHP_SELF']);
                         </a>
                     </li>
                 <?php endif; ?>
+                <li class="theme-menu-item">
+                    <label class="sr-only" for="storefrontThemeSelect">Color theme</label>
+                    <select id="storefrontThemeSelect" class="theme-selector" data-theme-select aria-label="Color theme">
+                        <option value="system">System</option>
+                        <option value="light">Light</option>
+                        <option value="dark">Dark</option>
+                    </select>
+                </li>
             </ul>
 
             <div class="user-nav-actions" style="display: flex; align-items: center; gap: 14px; overflow: visible !important;">
@@ -222,7 +251,7 @@ $current_script = basename($_SERVER['PHP_SELF']);
                             <span id="notifBadge" style="position: absolute; top: -4px; right: -4px; background: #ff5252; color: #fff; font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 50%; border: 2px solid #000; display: <?= ($unread_count > 0) ? 'inline-block' : 'none' ?>;"><?= $unread_count ?></span>
                         </button>
 
-                        <!-- Dropdown Box - अब पूर्ण रूपमा देखिनेछ -->
+                        <!-- Notification dropdown -->
                         <div id="notifDropdown" style="display: none; position: absolute; right: 0; top: 50px; width: 320px; background: #121212; border: 1px solid rgba(212,175,55,0.3); border-radius: 12px; box-shadow: 0 10px 25px rgba(0,0,0,0.9); z-index: 999999; overflow: hidden;">
                             <div style="padding: 12px 16px; border-bottom: 1px solid rgba(255,255,255,0.1); display: flex; justify-content: space-between; align-items: center;">
                                 <span style="font-weight: 700; font-size: 14px; color: #fff; font-family: 'Cinzel', serif;">Notifications</span>

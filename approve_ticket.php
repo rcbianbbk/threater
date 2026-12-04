@@ -19,6 +19,11 @@ $result = $stmt->get_result();
 
 if ($result && $result->num_rows > 0) {
     $booking = $result->fetch_assoc();
+    if (theaterBookingIsCancelled($booking)) {
+        http_response_code(409);
+        echo "This booking has been cancelled and refunded; it cannot be approved.";
+        exit();
+    }
     echo "Booking record found!<br>";
 
     // Check which column contains the customer ID.

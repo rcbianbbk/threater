@@ -5,7 +5,7 @@ $host = getenv('DB_HOST') ?: '127.0.0.1';
 $user = getenv('DB_USER') ?: 'root';
 $pass = getenv('DB_PASS') ?: '';
 $db   = getenv('DB_NAME') ?: 'theater_app';
-$port = (int)(filter_var(getenv('DB_PORT') ?: '3306', FILTER_VALIDATE_INT) ?: 3306);, FILTER_VALIDATE_INT, [
+$port = filter_var(getenv('DB_PORT') ?: '3306', FILTER_VALIDATE_INT, [
     'options' => ['min_range' => 1, 'max_range' => 65535],
 ]);
 
@@ -31,6 +31,58 @@ function columnExists($conn, $table, $column) {
     return $res && $res->num_rows > 0;
 }
 
+function theaterShowtimeHasPassed($showtime, $now = null) {
+    $timezone = new DateTimeZone('Asia/Kathmandu');
+    $now = $now instanceof DateTimeImmutable ? $now : new DateTimeImmutable('now', $timezone);
+    $showtime = strtoupper(trim((string)$showtime));
+    $parsed_time = null;
+
+    foreach (['!g:i A', '!H:i'] as $format) {
+        $candidate = DateTimeImmutable::createFromFormat($format, $showtime, $timezone);
+        $errors = DateTimeImmutable::getLastErrors();
+        if ($candidate !== false && ($errors === false || ($errors['warning_count'] === 0 && $errors['error_count'] === 0))) {
+            $parsed_time = $candidate;
+            break;
+        }
+    }
+
+    if (!$parsed_time) {
+        return null;
+    }
+
+    $screening_time = $now->setTime((int)$parsed_time->format('H'), (int)$parsed_time->format('i'), 0);
+    return $screening_time < $now;
+}
+
+function theaterRequireActiveUser($conn) {
+    if (empty($_SESSION['user_id'])) {
+        return;
+    }
+
+    $user_id = (int)$_SESSION['user_id'];
+    $stmt = $conn->prepare("SELECT account_status FROM users WHERE id = ?");
+    if (!$stmt) {
+        throw new RuntimeException('Unable to verify customer account status.');
+    }
+    $stmt->bind_param("i", $user_id);
+    $stmt->execute();
+    $user = $stmt->get_result()->fetch_assoc();
+
+    if (!$user || strtolower(trim((string)$user['account_status'])) !== 'active') {
+        unset($_SESSION['user_id'], $_SESSION['user_name']);
+        $error = $user ? 'account_suspended' : 'account_unavailable';
+        header('Location: login.php?error=' . $error);
+        exit();
+    }
+}
+
+function theaterBookingIsCancelled($booking) {
+    $booking_status = strtolower(trim((string)($booking['status'] ?? '')));
+    $payment_status = strtolower(trim((string)($booking['payment_status'] ?? '')));
+    return in_array($booking_status, ['cancelled', 'canceled'], true)
+        || in_array($payment_status, ['cancelled', 'canceled', 'refund', 'refunded'], true);
+}
+
 // Auto Schema & Migration Setup
 $conn->query("CREATE TABLE IF NOT EXISTS users (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -39,10 +91,31 @@ $conn->query("CREATE TABLE IF NOT EXISTS users (
     phone VARCHAR(20) DEFAULT NULL,
     password VARCHAR(255) NOT NULL,
     profile_image VARCHAR(255) DEFAULT NULL,
+    role VARCHAR(30) NOT NULL DEFAULT 'member',
     is_verified TINYINT(1) DEFAULT 1,
+    account_status VARCHAR(20) NOT NULL DEFAULT 'active',
     otp VARCHAR(10) DEFAULT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+if (!columnExists($conn, 'users', 'account_status')) {
+    $conn->query("ALTER TABLE users ADD COLUMN account_status VARCHAR(20) NOT NULL DEFAULT 'active' AFTER is_verified");
+}
+if (!columnExists($conn, 'users', 'role')) {
+    $conn->query("ALTER TABLE users ADD COLUMN role VARCHAR(30) NOT NULL DEFAULT 'member' AFTER profile_image");
+}
+$conn->query("UPDATE users SET account_status = 'active' WHERE account_status IS NULL OR TRIM(account_status) = ''");
+$conn->query("UPDATE users SET account_status = LOWER(TRIM(account_status)) WHERE LOWER(TRIM(account_status)) IN ('active', 'suspended')");
+$conn->query("UPDATE users SET account_status = 'active' WHERE LOWER(TRIM(account_status)) NOT IN ('active', 'suspended')");
+$conn->query("UPDATE users SET role = LOWER(TRIM(role)) WHERE LOWER(TRIM(role)) IN ('member', 'admin')");
+$conn->query("UPDATE users SET role = 'member' WHERE role IS NULL OR TRIM(role) = '' OR LOWER(TRIM(role)) NOT IN ('member', 'admin')");
+if (columnExists($conn, 'users', 'is_admin')) {
+    $conn->query("UPDATE users SET role = 'admin' WHERE is_admin = 1");
+}
+$admin_users_table = $conn->query("SHOW TABLES LIKE 'admins'");
+if ($admin_users_table && $admin_users_table->num_rows > 0 && columnExists($conn, 'admins', 'user_id')) {
+    $conn->query("UPDATE users u JOIN admins a ON a.user_id = u.id SET u.role = 'admin' WHERE a.user_id IS NOT NULL");
+}
 
 $conn->query("CREATE TABLE IF NOT EXISTS reports (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -120,6 +193,7 @@ $conn->query("CREATE TABLE IF NOT EXISTS bookings (
     user_id INT NOT NULL,
     movie_id INT NOT NULL,
     seat_number VARCHAR(100) NOT NULL,
+    status VARCHAR(30) NOT NULL DEFAULT 'Active',
     show_time VARCHAR(50) DEFAULT '05:30 PM',
     total_amount DECIMAL(10,2) NOT NULL DEFAULT 350.00,
     payment_method VARCHAR(50) DEFAULT 'QR Code',
@@ -130,6 +204,29 @@ $conn->query("CREATE TABLE IF NOT EXISTS bookings (
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     FOREIGN KEY (movie_id) REFERENCES movies(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+if (!columnExists($conn, 'bookings', 'status')) {
+    $conn->query("ALTER TABLE bookings ADD COLUMN status VARCHAR(30) NOT NULL DEFAULT 'Active' AFTER seat_number");
+}
+if (!columnExists($conn, 'bookings', 'payment_status')) {
+    $conn->query("ALTER TABLE bookings ADD COLUMN payment_status VARCHAR(50) DEFAULT 'Success'");
+}
+$conn->query("
+    UPDATE bookings
+    SET status = 'Cancelled', payment_status = 'Refunded'
+    WHERE LOWER(TRIM(COALESCE(status, ''))) IN ('cancelled', 'canceled')
+       OR LOWER(TRIM(COALESCE(payment_status, ''))) IN ('cancelled', 'canceled')
+");
+$conn->query("
+    UPDATE bookings
+    SET status = 'Cancelled', payment_status = 'Refunded'
+    WHERE LOWER(TRIM(COALESCE(payment_status, ''))) IN ('refund', 'refunded')
+");
+$conn->query("
+    UPDATE bookings
+    SET status = 'Active'
+    WHERE status IS NULL OR TRIM(status) = ''
+");
 
 // Keep existing booking tables compatible with booking and admin-console queries.
 if (!columnExists($conn, 'bookings', 'show_time')) {
@@ -164,4 +261,14 @@ if ($check_movies && $check_movies->fetch_assoc()['cnt'] == 0) {
     ('Interstellar Remastered', 'Adventure / Drama / Sci-Fi', 169, 420.00, 'https://images.unsplash.com/photo-1451187580459-43490279c0fa?w=800&auto=format&fit=crop&q=80', 'When Earth becomes uninhabitable in the future, a farmer and ex-NASA pilot is tasked to pilot a spacecraft to find a new planet.', 8.7, 'https://www.youtube.com/watch?v=zSWdZVtXT7E', '12:00 PM, 04:00 PM, 07:45 PM', 'now_showing')
     ");
 }
+
+$conn->query("
+    UPDATE movies
+    SET trailer_url = CONCAT(
+        'https://www.youtube.com/results?search_query=',
+        REPLACE(REPLACE(REPLACE(TRIM(title), '&', '%26'), ' ', '+'), ':', '%3A'),
+        '+official+trailer'
+    )
+    WHERE trailer_url IS NULL OR TRIM(trailer_url) = ''
+");
 ?>

@@ -43,6 +43,22 @@ if (isset($_POST['signup'])) {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <script>
+        (function () {
+            var preference = 'system';
+            try {
+                var stored = localStorage.getItem('theater-theme');
+                if (['system', 'light', 'dark'].indexOf(stored) !== -1) preference = stored;
+            } catch (error) {
+                preference = 'system';
+            }
+            var dark = preference === 'dark'
+                || (preference === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+            document.documentElement.dataset.themePreference = preference;
+            document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+        })();
+    </script>
+    <script defer src="assets/js/theme-switcher.js"></script>
     <title>Create Account - Cinema World</title>
     <!-- Google Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -63,6 +79,7 @@ if (isset($_POST['signup'])) {
         }
 
         .glass-card {
+            position: relative;
             background: rgba(17, 24, 39, 0.85);
             backdrop-filter: blur(16px);
             border: 1px solid rgba(255, 255, 255, 0.08);
@@ -115,7 +132,7 @@ if (isset($_POST['signup'])) {
             box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.15);
         }
 
-        /* Support Box Design (जस्ताको तस्तै म्याच गरिएको) */
+        /* Support box styling matched to the existing design. */
         .support-box {
             margin-top: 22px;
             background: rgba(255, 255, 255, 0.02);
@@ -195,6 +212,12 @@ if (isset($_POST['signup'])) {
 <body>
 
     <div class="glass-card">
+            <label class="sr-only" for="registerThemeSelect">Color theme</label>
+            <select id="registerThemeSelect" class="theme-selector" data-theme-select aria-label="Color theme" style="display:block; margin:0 0 18px auto;">
+                <option value="system">System</option>
+                <option value="light">Light</option>
+                <option value="dark">Dark</option>
+            </select>
         
         <div style="text-align: center; margin-bottom: 24px;">
             <a href="index.php" class="brand-logo" style="margin-bottom: 10px;">
@@ -237,7 +260,7 @@ if (isset($_POST['signup'])) {
             </button>
         </form>
 
-        <!-- तपाईंले खोज्नुभएको जस्तै Customer Support सेक्सन -->
+        <!-- Customer support section -->
         <div class="support-box">
             <p><i class="fa-solid fa-headset"></i> Need help with registration?</p>
             <div class="support-links">

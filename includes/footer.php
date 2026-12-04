@@ -112,7 +112,7 @@
         <!-- Messages Area -->
         <div id="chatMessages" style="flex: 1; padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; font-size: 13px; color: #e5e5e5; background: #0c0c0c;">
             <div style="background: #1f1f1f; border-left: 3px solid #e50914; padding: 12px 14px; border-radius: 0 12px 12px 12px; max-width: 90%; align-self: flex-start; line-height: 1.6; box-shadow: 0 4px 12px rgba(0,0,0,0.5);">
-                🎬 <strong>Welcome to Cinema World!</strong><br>नमस्ते! सिनेमा वर्ल्डको टिकट काउन्टरमा तपाईंलाई स्वागत छ।<br><small style="color:#b3b3b3;">Tap a question below for instant response / तलबाट एउटा विकल्प छान्नुहोस्:</small>
+                🎬 <strong>Welcome to Cinema World!</strong><br>How can we help you today?<br><small style="color:#b3b3b3;">Tap a question below for an instant answer:</small>
             </div>
         </div>
 
@@ -120,31 +120,31 @@
         <div style="padding: 12px; background: #141414; border-top: 1px solid rgba(255,255,255,0.08); display: flex; flex-direction: column; gap: 6px; max-height: 210px; overflow-y: auto;">
             
             <button type="button" onclick="askQuestion('showing')" style="background: #1f1f1f; border: 1px solid rgba(229,9,20,0.3); color: #fff; padding: 8px 12px; border-radius: 8px; font-size: 11.5px; text-align: left; cursor: pointer; pointer-events: auto; transition: background 0.2s;" onmouseover="this.style.background='#2a2a2a'" onmouseout="this.style.background='#1f1f1f'">
-                🎬 Now Showing / अहिले हलमा के चलिरहेको छ?
+                🎬 Now Showing
             </button>
             
             <button type="button" onclick="askQuestion('price')" style="background: #1f1f1f; border: 1px solid rgba(229,9,20,0.3); color: #fff; padding: 8px 12px; border-radius: 8px; font-size: 11.5px; text-align: left; cursor: pointer; pointer-events: auto; transition: background 0.2s;" onmouseover="this.style.background='#2a2a2a'" onmouseout="this.style.background='#1f1f1f'">
-                🎫 Ticket Prices / टिकटको मूल्य कति हो?
+                🎫 Ticket Prices
             </button>
             
             <button type="button" onclick="askQuestion('booking')" style="background: #1f1f1f; border: 1px solid rgba(229,9,20,0.3); color: #fff; padding: 8px 12px; border-radius: 8px; font-size: 11.5px; text-align: left; cursor: pointer; pointer-events: auto; transition: background 0.2s;" onmouseover="this.style.background='#2a2a2a'" onmouseout="this.style.background='#1f1f1f'">
-                🎟️ How to Book / अनलाइन टिकट कसरी बुक गर्ने?
+                🎟️ How to Book
             </button>
 
             <button type="button" onclick="askQuestion('payment')" style="background: #1f1f1f; border: 1px solid rgba(229,9,20,0.3); color: #fff; padding: 8px 12px; border-radius: 8px; font-size: 11.5px; text-align: left; cursor: pointer; pointer-events: auto; transition: background 0.2s;" onmouseover="this.style.background='#2a2a2a'" onmouseout="this.style.background='#1f1f1f'">
-                💳 Payment Methods / भुक्तानी कसरी गर्ने?
+                💳 Payment Methods
             </button>
 
             <button type="button" onclick="askQuestion('cancel')" style="background: #1f1f1f; border: 1px solid rgba(229,9,20,0.3); color: #fff; padding: 8px 12px; border-radius: 8px; font-size: 11.5px; text-align: left; cursor: pointer; pointer-events: auto; transition: background 0.2s;" onmouseover="this.style.background='#2a2a2a'" onmouseout="this.style.background='#1f1f1f'">
-                ❌ Refund & Cancellation / टिकट रद्द हुन्छ कि हुन्न?
+                ❌ Refund & Cancellation
             </button>
 
             <button type="button" onclick="askQuestion('snacks')" style="background: #1f1f1f; border: 1px solid rgba(229,9,20,0.3); color: #fff; padding: 8px 12px; border-radius: 8px; font-size: 11.5px; text-align: left; cursor: pointer; pointer-events: auto; transition: background 0.2s;" onmouseover="this.style.background='#2a2a2a'" onmouseout="this.style.background='#1f1f1f'">
-                🍿 Food & Snacks / हलभित्र खाजा लैजान पाइन्छ?
+                🍿 Food & Snacks
             </button>
             
             <button type="button" onclick="askQuestion('location')" style="background: #1f1f1f; border: 1px solid rgba(229,9,20,0.3); color: #fff; padding: 8px 12px; border-radius: 8px; font-size: 11.5px; text-align: left; cursor: pointer; pointer-events: auto; transition: background 0.2s;" onmouseover="this.style.background='#2a2a2a'" onmouseout="this.style.background='#1f1f1f'">
-                📍 Location / हल कहाँ अवस्थित छ?
+                📍 Location
             </button>
 
         </div>
@@ -167,26 +167,26 @@ function askQuestion(type) {
     let botReply = '';
 
     if (type === 'showing') {
-        userText = '🎬 Now Showing / अहिले हलमा के चलिरहेको छ?';
-        botReply = 'We have many blockbuster movies currently showing on our 4K Laser & Dolby Atmos screens. Please check the home page Now Showing section.<br><br>हामीसँग अहिले 4K लेजर र डल्बी एट्मस स्क्रीनहरूमा थुप्रै ब्लकबस्टर मुभीहरू चलिरहेका छन्। कृपया होमपेजको Now Showing सेक्सन हेर्नुहोस्।';
+        userText = '🎬 Now Showing';
+        botReply = 'We have blockbuster movies playing on our 4K Laser and Dolby Atmos screens. Browse the Now Showing section on the home page.';
     } else if (type === 'price') {
-        userText = '🎫 Ticket Prices / टिकटको मूल्य कति हो?';
-        botReply = 'Ticket prices range from Rs. 250 to Rs. 600 depending on seat types (Normal, VIP Recliner, IMAX).<br><br>सिटको प्रकार (Normal, VIP Recliner, IMAX) अनुसार टिकटको मूल्य रु. २५० देखि रु. ६०० सम्म पर्नेछ।';
+        userText = '🎫 Ticket Prices';
+        botReply = 'Ticket prices range from Rs. 250 to Rs. 600, depending on the seat type (Standard, VIP Recliner, or IMAX).';
     } else if (type === 'booking') {
-        userText = '🎟️ How to Book / अनलाइन टिकट कसरी बुक गर्ने?';
-        botReply = 'Select your favorite movie, choose your preferred luxury seats, and pay online via eSewa or Khalti to get your digital e-ticket instantly.<br><br>मनपर्ने मुभी र लक्जरी सिट छनौट गरेर इसेवा वा खल्ती मार्फत अनलाइन भुक्तानी गरी तुरुन्तै डिजिटल इ-टिकट लिन सक्नुहुन्छ।';
+        userText = '🎟️ How to Book';
+        botReply = 'Choose a movie and showtime, select your seats, and complete payment with eSewa or Khalti to receive your digital ticket.';
     } else if (type === 'payment') {
-        userText = '💳 Payment Methods / भुक्तानी कसरी गर्ने?';
-        botReply = 'You can pay securely using eSewa, Khalti, or major Mobile Banking gateways.<br><br>तपाईंले इसेवा (eSewa), खल्ती (Khalti) वा मोबाइल बैंकिङ मार्फत सुरक्षित रूपमा भुक्तानी गर्न सक्नुहुन्छ।';
+        userText = '💳 Payment Methods';
+        botReply = 'Pay securely with eSewa, Khalti, or supported mobile banking gateways.';
     } else if (type === 'cancel') {
-        userText = '❌ Refund & Cancellation / टिकट रद्द हुन्छ कि हुन्न?';
-        botReply = 'Tickets once booked cannot be cancelled or refunded as per our cinema box-office policy.<br><br>हाम्रो बक्स अफिसको नीति अनुसार एक पटक बुक भइसकेको टिकट रद्द वा फिर्ता (Refund) गर्न मिल्दैन।';
+        userText = '❌ Refund & Cancellation';
+        botReply = 'When a booking is cancelled by the theater, its payment status is updated to Refunded and the seats become available again.';
     } else if (type === 'snacks') {
-        userText = '🍿 Food & Snacks / हलभित्र खाजा लैजान पाइन्छ?';
-        botReply = 'Outside food is not permitted, but you can enjoy freshly popped gourmet popcorn, cold drinks, and snacks from our concession stand.<br><br>बाहिरबाट खाजा लैजान निषेध गरिएको छ, तर तपाईंले हाम्रो कन्सेसन काउन्टरबाट ताजा पपकोर्न र स्न्याक्स खरिद गर्न सक्नुहुन्छ।';
+        userText = '🍿 Food & Snacks';
+        botReply = 'Outside food is not permitted. Enjoy freshly popped popcorn, cold drinks, and snacks from our concession stand.';
     } else if (type === 'location') {
-        userText = '📍 Location / हल कहाँ अवस्थित छ?';
-        botReply = 'Our flagship cinema is located at Durbar Marg, Kathmandu, Nepal.<br><br>हाम्रो मुख्य सिनेमा हल दरबारमार्ग, काठमाडौं, नेपालमा अवस्थित छ।';
+        userText = '📍 Location';
+        botReply = 'Our cinema is located at Durbar Marg, Kathmandu, Nepal.';
     }
 
     container.innerHTML += `<div style="background: #e50914; padding: 10px 14px; border-radius: 12px 0 12px 12px; max-width: 90%; align-self: flex-end; line-height: 1.5; color: #fff; box-shadow: 0 4px 12px rgba(0,0,0,0.5);">${userText}</div>`;

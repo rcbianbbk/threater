@@ -7,8 +7,8 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 
 if (empty($_SESSION['admin']) && !(($_SESSION['admin_logged'] ?? false) === true && !empty($_SESSION['admin_user']))) {
-    header("Location: login.php"); 
-    exit(); 
+    header("Location: login.php");
+    exit();
 }
 
 $msg = "";
@@ -19,9 +19,9 @@ if (!is_string($csrf_token) || strlen($csrf_token) !== 64) {
     $_SESSION['admin_csrf_token'] = $csrf_token;
 }
 
-$active_tab = $_GET['tab'] ?? 'moviesTab';
-if (!in_array($active_tab, ['moviesTab', 'bookingsTab', 'usersTab', 'reportsTab'], true)) {
-    $active_tab = 'moviesTab';
+$active_tab = $_GET['tab'] ?? 'overviewTab';
+if (!in_array($active_tab, ['overviewTab', 'moviesTab', 'bookingsTab', 'usersTab', 'reportsTab'], true)) {
+    $active_tab = 'overviewTab';
 }
 
 if (isset($_SESSION['admin_flash']) && is_array($_SESSION['admin_flash'])) {
@@ -53,10 +53,122 @@ if ($admin_table_result && $admin_table_result->num_rows > 0 && columnExists($co
     }
 }
 
+function isProtectedCustomerAccount($user, $protected_admin_user_ids) {
+    $role = strtolower(trim((string)($user['role'] ?? '')));
+    $active_admin_identity = strtolower(trim((string)($_SESSION['admin_email'] ?? $_SESSION['admin_user'] ?? $_SESSION['admin'] ?? '')));
+    $identity_matches_admin = $active_admin_identity !== ''
+        && in_array($active_admin_identity, [strtolower((string)$user['email']), strtolower((string)$user['name'])], true);
+
+    return !empty($user['is_admin'])
+        || in_array($role, ['admin', 'super_admin', 'administrator'], true)
+        || in_array((int)$user['id'], $protected_admin_user_ids, true)
+        || $identity_matches_admin;
+}
+
 function redirectAdminWithFlash($tab, $type, $message) {
     $_SESSION['admin_flash'] = ['type' => $type, 'message' => $message];
     header('Location: dashboard.php?tab=' . rawurlencode($tab));
     exit();
+}
+
+if (isset($_POST['create_user'])) {
+    $name = trim((string)($_POST['name'] ?? ''));
+    $email = strtolower(trim((string)($_POST['email'] ?? '')));
+    $phone = trim((string)($_POST['phone'] ?? ''));
+    $role = strtolower(trim((string)($_POST['role'] ?? 'member')));
+    $password = (string)($_POST['password'] ?? '');
+
+    if ($name === '' || strlen($name) > 100 || !filter_var($email, FILTER_VALIDATE_EMAIL)
+        || strlen($email) > 100 || strlen($phone) > 20 || !in_array($role, ['member', 'admin'], true)
+        || strlen($password) < 8) {
+        redirectAdminWithFlash('usersTab', 'error', 'Enter valid account details and a password of at least 8 characters.');
+    }
+
+    try {
+        $password_hash = password_hash($password, PASSWORD_DEFAULT);
+        $create_stmt = $conn->prepare("INSERT INTO users (name, email, phone, password, role, is_verified, account_status) VALUES (?, ?, ?, ?, ?, 1, 'active')");
+        $create_stmt->bind_param("sssss", $name, $email, $phone, $password_hash, $role);
+        $create_stmt->execute();
+        redirectAdminWithFlash('usersTab', 'success', 'Customer account created successfully.');
+    } catch (mysqli_sql_exception $exception) {
+        error_log('Admin customer creation failed: ' . $exception->getMessage());
+        $message = (int)$exception->getCode() === 1062
+            ? 'An account already uses that email address.'
+            : 'Unable to create this account. Please try again.';
+        redirectAdminWithFlash('usersTab', 'error', $message);
+    }
+}
+
+if (isset($_POST['update_user'])) {
+    $user_id = filter_var($_POST['user_id'] ?? null, FILTER_VALIDATE_INT);
+    $name = trim((string)($_POST['name'] ?? ''));
+    $email = strtolower(trim((string)($_POST['email'] ?? '')));
+    $phone = trim((string)($_POST['phone'] ?? ''));
+    $role = strtolower(trim((string)($_POST['role'] ?? 'member')));
+    $is_verified = filter_var($_POST['is_verified'] ?? null, FILTER_VALIDATE_INT);
+    $account_status = strtolower(trim((string)($_POST['account_status'] ?? '')));
+
+    if ($user_id === false || $user_id < 1 || $name === '' || strlen($name) > 100
+        || !filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($email) > 100
+        || strlen($phone) > 20 || !in_array($role, ['member', 'admin'], true)
+        || !in_array($is_verified, [0, 1], true)
+        || !in_array($account_status, ['active', 'suspended'], true)) {
+        redirectAdminWithFlash('usersTab', 'error', 'Enter valid customer details before saving.');
+    }
+
+    $customer_stmt = $conn->prepare("SELECT * FROM users WHERE id = ?");
+    $customer_stmt->bind_param("i", $user_id);
+    $customer_stmt->execute();
+    $customer = $customer_stmt->get_result()->fetch_assoc();
+    if (!$customer) {
+        redirectAdminWithFlash('usersTab', 'error', 'That customer account no longer exists.');
+    }
+    if (isProtectedCustomerAccount($customer, $protected_admin_user_ids)) {
+        redirectAdminWithFlash('usersTab', 'error', 'Admin accounts cannot be modified from Customer Accounts.');
+    }
+
+    try {
+        $update_stmt = $conn->prepare("UPDATE users SET name = ?, email = ?, phone = ?, role = ?, is_verified = ?, account_status = ? WHERE id = ?");
+        $update_stmt->bind_param("ssssisi", $name, $email, $phone, $role, $is_verified, $account_status, $user_id);
+        $update_stmt->execute();
+        redirectAdminWithFlash('usersTab', 'success', 'Customer account details were updated.');
+    } catch (mysqli_sql_exception $exception) {
+        error_log('Admin customer update failed: ' . $exception->getMessage());
+        $message = (int)$exception->getCode() === 1062
+            ? 'That email address is already assigned to another account.'
+            : 'Unable to update this customer account. Please try again.';
+        redirectAdminWithFlash('usersTab', 'error', $message);
+    }
+}
+
+if (isset($_POST['set_user_status'])) {
+    $user_id = filter_var($_POST['user_id'] ?? null, FILTER_VALIDATE_INT);
+    $account_status = strtolower(trim((string)($_POST['account_status'] ?? '')));
+    if ($user_id === false || $user_id < 1 || !in_array($account_status, ['active', 'suspended'], true)) {
+        redirectAdminWithFlash('usersTab', 'error', 'Select a valid customer and account status.');
+    }
+
+    $customer_stmt = $conn->prepare("SELECT * FROM users WHERE id = ?");
+    $customer_stmt->bind_param("i", $user_id);
+    $customer_stmt->execute();
+    $customer = $customer_stmt->get_result()->fetch_assoc();
+    if (!$customer) {
+        redirectAdminWithFlash('usersTab', 'error', 'That customer account no longer exists.');
+    }
+    if (isProtectedCustomerAccount($customer, $protected_admin_user_ids)) {
+        redirectAdminWithFlash('usersTab', 'error', 'Admin accounts cannot be suspended or reactivated here.');
+    }
+
+    try {
+        $status_stmt = $conn->prepare("UPDATE users SET account_status = ? WHERE id = ?");
+        $status_stmt->bind_param("si", $account_status, $user_id);
+        $status_stmt->execute();
+        $status_label = $account_status === 'suspended' ? 'suspended' : 'reactivated';
+        redirectAdminWithFlash('usersTab', 'success', 'Customer account ' . $status_label . ' successfully.');
+    } catch (Throwable $exception) {
+        error_log('Admin customer status update failed: ' . $exception->getMessage());
+        redirectAdminWithFlash('usersTab', 'error', 'Unable to change this customer account status. Please try again.');
+    }
 }
 
 if (isset($_POST['delete_user'])) {
@@ -76,16 +188,7 @@ if (isset($_POST['delete_user'])) {
             redirectAdminWithFlash('usersTab', 'error', 'That customer account no longer exists.');
         }
 
-        $role = strtolower(trim((string)($user['role'] ?? '')));
-        $active_admin_identity = strtolower(trim((string)($_SESSION['admin_email'] ?? $_SESSION['admin_user'] ?? $_SESSION['admin'] ?? '')));
-        $user_identity_matches_admin = $active_admin_identity !== ''
-            && in_array($active_admin_identity, [strtolower((string)$user['email']), strtolower((string)$user['name'])], true);
-        $is_admin_account = !empty($user['is_admin'])
-            || in_array($role, ['admin', 'super_admin', 'administrator'], true)
-            || in_array((int)$user_id, $protected_admin_user_ids, true)
-            || $user_identity_matches_admin;
-
-        if ($is_admin_account) {
+        if (isProtectedCustomerAccount($user, $protected_admin_user_ids)) {
             redirectAdminWithFlash('usersTab', 'error', 'Admin accounts cannot be deleted from Customer Accounts.');
         }
 
@@ -164,12 +267,12 @@ if (isset($_POST['delete_report'])) {
 // Movie Add Logic
 if (isset($_POST['add_movie'])) {
     $stmt = $conn->prepare("INSERT INTO movies (title, genre, duration, price, poster_image, description, rating, trailer_url, show_times, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-    $stmt->bind_param("ssisssdsss", 
-        $_POST['title'], $_POST['genre'], $_POST['duration'], $_POST['price'], 
-        $_POST['poster_image'], $_POST['description'], $_POST['rating'], 
+    $stmt->bind_param("ssisssdsss",
+        $_POST['title'], $_POST['genre'], $_POST['duration'], $_POST['price'],
+        $_POST['poster_image'], $_POST['description'], $_POST['rating'],
         $_POST['trailer_url'], $_POST['show_times'], $_POST['status']
     );
-    
+
     if ($stmt->execute()) {
         $msg = "Movie added successfully!";
     } else {
@@ -180,9 +283,9 @@ if (isset($_POST['add_movie'])) {
 // Movie Edit Logic
 if (isset($_POST['edit_movie'])) {
     $stmt = $conn->prepare("UPDATE movies SET title=?, genre=?, duration=?, price=?, poster_image=?, description=?, rating=?, trailer_url=?, show_times=?, status=? WHERE id=?");
-    $stmt->bind_param("ssisssdsssi", 
-        $_POST['title'], $_POST['genre'], $_POST['duration'], $_POST['price'], 
-        $_POST['poster_image'], $_POST['description'], $_POST['rating'], 
+    $stmt->bind_param("ssisssdsssi",
+        $_POST['title'], $_POST['genre'], $_POST['duration'], $_POST['price'],
+        $_POST['poster_image'], $_POST['description'], $_POST['rating'],
         $_POST['trailer_url'], $_POST['show_times'], $_POST['status'], $_POST['movie_id']
     );
     if ($stmt->execute()) {
@@ -202,23 +305,33 @@ if (isset($_POST['delete_movie'])) {
 
 // Booking Payment Status Update
 if (isset($_POST['update_payment_status'])) {
-    $payment_status = trim((string)($_POST['status'] ?? ''));
+    $payment_status = trim((string)($_POST['payment_status'] ?? ''));
+    $booking_status = strtolower(trim((string)($_POST['booking_status'] ?? 'active')));
     $booking_id = filter_var($_POST['booking_id'] ?? null, FILTER_VALIDATE_INT);
-    if (!in_array($payment_status, ['Success', 'Pending', 'Cancelled'], true) || $booking_id === false || $booking_id < 1) {
-        $err = "Choose a valid booking and payment status.";
-    } else {
-    $stmt = $conn->prepare("UPDATE bookings SET payment_status = ? WHERE id = ?");
-    $stmt->bind_param("si", $payment_status, $booking_id);
-    $stmt->execute();
-    $msg = "Payment status updated!";
+    if (!in_array($payment_status, ['Success', 'Verified', 'Pending', 'Refunded'], true)
+        || !in_array($booking_status, ['active', 'cancelled'], true)
+        || $booking_id === false || $booking_id < 1) {
+        redirectAdminWithFlash('bookingsTab', 'error', 'Choose a valid booking and status.');
     }
+
+    if ($booking_status === 'cancelled' || $payment_status === 'Refunded') {
+        $booking_status = 'cancelled';
+        $payment_status = 'Refunded';
+    } else {
+        $booking_status = 'Active';
+    }
+
+    $stmt = $conn->prepare("UPDATE bookings SET status = ?, payment_status = ? WHERE id = ?");
+    $stmt->bind_param("ssi", $booking_status, $payment_status, $booking_id);
+    $stmt->execute();
+    redirectAdminWithFlash('bookingsTab', 'success', 'Booking and payment statuses were updated.');
 }
 
 // KPI Stats Calculation
-$total_revenue_res = $conn->query("SELECT COALESCE(SUM(total_amount), 0) as total FROM bookings WHERE payment_status = 'Success' OR payment_status = 'Verified'");
+$total_revenue_res = $conn->query("SELECT COALESCE(SUM(total_amount), 0) as total FROM bookings WHERE LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled') AND LOWER(TRIM(COALESCE(payment_status, ''))) IN ('success', 'verified')");
 $total_revenue = $total_revenue_res ? $total_revenue_res->fetch_assoc()['total'] : 0;
 
-$total_bookings_res = $conn->query("SELECT COUNT(*) as cnt FROM bookings");
+$total_bookings_res = $conn->query("SELECT COUNT(*) as cnt FROM bookings WHERE LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled') AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')");
 $total_bookings = $total_bookings_res ? $total_bookings_res->fetch_assoc()['cnt'] : 0;
 
 $active_movies_res = $conn->query("SELECT COUNT(*) as cnt FROM movies WHERE status IS NULL OR TRIM(status) = '' OR LOWER(TRIM(status)) IN ('now_showing', 'now showing', 'now-showing')");
@@ -226,17 +339,63 @@ $active_movies = $active_movies_res ? $active_movies_res->fetch_assoc()['cnt'] :
 
 $total_users_res = $conn->query("SELECT COUNT(*) as cnt FROM users");
 $total_users = $total_users_res ? $total_users_res->fetch_assoc()['cnt'] : 0;
+$total_movies_res = $conn->query("SELECT COUNT(*) as cnt FROM movies");
+$total_movies = $total_movies_res ? $total_movies_res->fetch_assoc()['cnt'] : 0;
+$total_reports_res = $conn->query("SELECT COUNT(*) as cnt FROM reports");
+$total_reports = $total_reports_res ? $total_reports_res->fetch_assoc()['cnt'] : 0;
+$pending_reports_res = $conn->query("SELECT COUNT(*) as cnt FROM reports WHERE status = 'Pending'");
+$pending_reports = $pending_reports_res ? $pending_reports_res->fetch_assoc()['cnt'] : 0;
 
 // Data Fetching
 $movies = $conn->query("SELECT * FROM movies ORDER BY id DESC");
 $bookings = $conn->query("
-    SELECT b.*, u.name as user_name, u.email as user_email, m.title as movie_title 
+    SELECT b.*, u.name as user_name, u.email as user_email, m.title as movie_title
     FROM bookings b
     JOIN users u ON b.user_id = u.id
     JOIN movies m ON b.movie_id = m.id
     ORDER BY b.id DESC
 ");
 $users_list = $conn->query("SELECT * FROM users ORDER BY id DESC");
+$users_rows = $users_list ? $users_list->fetch_all(MYSQLI_ASSOC) : [];
+$user_activity = [];
+$user_activity_result = $conn->query("
+    SELECT user_id,
+           COUNT(*) AS booking_count,
+           COALESCE(SUM(1 + LENGTH(seat_number) - LENGTH(REPLACE(seat_number, ',', ''))), 0) AS ticket_count
+    FROM bookings
+    WHERE LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled')
+      AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')
+    GROUP BY user_id
+");
+if ($user_activity_result) {
+    while ($activity = $user_activity_result->fetch_assoc()) {
+        $user_activity[(int)$activity['user_id']] = [
+            'booking_count' => (int)$activity['booking_count'],
+            'ticket_count' => (int)$activity['ticket_count'],
+        ];
+    }
+}
+$user_filter_counts = ['all' => count($users_rows), 'active' => 0, 'suspended' => 0, 'admins' => 0];
+foreach ($users_rows as $account_row) {
+    $account_status = strtolower(trim((string)($account_row['account_status'] ?? 'active')));
+    $user_filter_counts[$account_status === 'suspended' ? 'suspended' : 'active']++;
+    if (isProtectedCustomerAccount($account_row, $protected_admin_user_ids)) {
+        $user_filter_counts['admins']++;
+    }
+}
+$admin_page_titles = [
+    'overviewTab' => ['Dashboard', 'Platform overview and live theater operations.'],
+    'usersTab' => ['User Management', 'Manage customer access, profiles, and account moderation.'],
+    'moviesTab' => ['Movies Catalog', 'Manage releases, screenings, and movie metadata.'],
+    'bookingsTab' => ['Customer Bookings', 'Review ticket activity, payments, and refunds.'],
+    'reportsTab' => ['User Reports', 'Review customer issues and track resolution status.'],
+];
+$admin_page_title = $admin_page_titles[$active_tab][0];
+$admin_page_subtitle = $admin_page_titles[$active_tab][1];
+$admin_display_name = trim((string)($_SESSION['admin_user'] ?? $_SESSION['admin'] ?? 'Administrator'));
+if ($admin_display_name === '') {
+    $admin_display_name = 'Administrator';
+}
 $reports_list = $conn->query("
     SELECT r.*, u.name AS user_name, u.email AS user_email
     FROM reports r
@@ -249,9 +408,25 @@ $reports_list = $conn->query("
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <script>
+        (function () {
+            var preference = 'system';
+            try {
+                var stored = localStorage.getItem('theater-theme');
+                if (['system', 'light', 'dark'].indexOf(stored) !== -1) preference = stored;
+            } catch (error) {
+                preference = 'system';
+            }
+            var dark = preference === 'dark'
+                || (preference === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+            document.documentElement.dataset.themePreference = preference;
+            document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+        })();
+    </script>
+    <script defer src="assets/js/theme-switcher.js"></script>
     <title><?= $page_title ?></title>
     <!-- CSS & FontAwesome -->
-    <link rel="stylesheet" href="assets/css/style.css">
+    <link rel="stylesheet" href="assets/css/main.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <style>
@@ -262,17 +437,542 @@ $reports_list = $conn->query("
             --pro-border: rgba(255, 255, 255, 0.08);
             --accent-primary: #6366f1;
         }
-        
+
         body {
             background-color: var(--pro-bg) !important;
             font-family: 'Inter', sans-serif;
             color: #f8fafc;
             margin: 0;
-            padding: 0;
+            padding: 0 0 0 260px;
             position: relative;
             overflow-x: hidden;
             -webkit-font-smoothing: antialiased;
             min-height: 100vh;
+        }
+
+        .admin-sidebar {
+            position: fixed;
+            inset: 0 auto 0 0;
+            z-index: 1200;
+            display: flex;
+            flex-direction: column;
+            width: 260px;
+            padding: 24px 16px 18px;
+            border-right: 1px solid rgba(148, 163, 184, 0.12);
+            background: rgba(8, 11, 18, 0.96);
+            box-sizing: border-box;
+        }
+
+        .admin-sidebar-brand {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 0 8px 26px;
+            border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+        }
+
+        .admin-sidebar-brand-icon {
+            display: grid;
+            width: 42px;
+            height: 42px;
+            place-items: center;
+            border-radius: 12px;
+            background: linear-gradient(135deg, #7c3aed, #4f46e5);
+            color: #fff;
+            font-size: 18px;
+        }
+
+        .admin-sidebar-brand strong {
+            display: block;
+            color: #f8fafc;
+            font: 800 14px 'Outfit', sans-serif;
+            letter-spacing: 0.2px;
+        }
+
+        .admin-sidebar-brand small {
+            display: block;
+            margin-top: 4px;
+            color: #64748b;
+            font-size: 9px;
+            font-weight: 800;
+            letter-spacing: 1.2px;
+        }
+
+        .admin-sidebar-label {
+            padding: 24px 10px 10px;
+            color: #64748b;
+            font-size: 10px;
+            font-weight: 800;
+            letter-spacing: 1.2px;
+        }
+
+        .admin-side-nav {
+            display: grid;
+            gap: 5px;
+        }
+
+        .admin-side-link,
+        .admin-sidebar-utility a {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            min-height: 44px;
+            padding: 0 12px;
+            border: 1px solid transparent;
+            border-radius: 10px;
+            color: #94a3b8;
+            font-size: 13px;
+            font-weight: 650;
+            text-decoration: none;
+            transition: background 0.18s ease, color 0.18s ease;
+        }
+
+        .admin-side-link > span:first-child,
+        .admin-sidebar-utility a > span {
+            display: flex;
+            align-items: center;
+            gap: 11px;
+        }
+
+        .admin-side-link i,
+        .admin-sidebar-utility i {
+            width: 18px;
+            text-align: center;
+        }
+
+        .admin-side-link:hover,
+        .admin-sidebar-utility a:hover,
+        .admin-side-link.active {
+            color: #fff;
+            background: rgba(99, 102, 241, 0.14);
+        }
+
+        .admin-side-link.active {
+            border-color: rgba(99, 102, 241, 0.22);
+            box-shadow: inset 3px 0 #818cf8;
+        }
+
+        .admin-side-count {
+            min-width: 24px;
+            padding: 3px 7px;
+            border-radius: 999px;
+            background: rgba(148, 163, 184, 0.12);
+            color: #cbd5e1;
+            font-size: 10px;
+            text-align: center;
+        }
+
+        .admin-sidebar-utility {
+            display: grid;
+            gap: 5px;
+            margin-top: auto;
+            padding-top: 18px;
+            border-top: 1px solid rgba(148, 163, 184, 0.12);
+        }
+
+        .admin-sidebar-utility a.sign-out {
+            color: #f87171;
+        }
+
+        .admin-sidebar-backdrop {
+            display: none;
+        }
+
+        .admin-menu-toggle {
+            display: none;
+            width: 40px;
+            height: 40px;
+            border: 1px solid var(--pro-border);
+            border-radius: 10px;
+            background: rgba(255,255,255,0.04);
+            color: #e2e8f0;
+            font-size: 16px;
+            cursor: pointer;
+        }
+
+        .admin-topbar-left,
+        .admin-topbar-actions,
+        .admin-indicator,
+        .admin-profile-pill {
+            display: flex;
+            align-items: center;
+        }
+
+        .admin-topbar-left {
+            gap: 14px;
+        }
+
+        .admin-topbar-actions {
+            gap: 12px;
+        }
+
+        .admin-indicator {
+            gap: 7px;
+            color: #94a3b8;
+            font-size: 11px;
+            font-weight: 700;
+        }
+
+        .admin-indicator .online-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: #34d399;
+            box-shadow: 0 0 12px rgba(52, 211, 153, 0.7);
+        }
+
+        .admin-notification-link {
+            position: relative;
+            display: grid;
+            width: 40px;
+            height: 40px;
+            place-items: center;
+            border: 1px solid var(--pro-border);
+            border-radius: 10px;
+            color: #cbd5e1;
+            text-decoration: none;
+        }
+
+        .admin-notification-link span {
+            position: absolute;
+            top: -5px;
+            right: -5px;
+            min-width: 16px;
+            height: 16px;
+            padding: 0 3px;
+            border: 2px solid #0b0f19;
+            border-radius: 999px;
+            background: #ef4444;
+            color: #fff;
+            font-size: 9px;
+            line-height: 12px;
+            text-align: center;
+        }
+
+        .admin-profile-pill {
+            gap: 10px;
+            padding: 5px 12px 5px 6px;
+            border: 1px solid var(--pro-border);
+            border-radius: 999px;
+            background: rgba(255,255,255,0.035);
+        }
+
+        .admin-profile-avatar {
+            display: grid;
+            width: 32px;
+            height: 32px;
+            place-items: center;
+            border-radius: 50%;
+            background: linear-gradient(135deg, #7c3aed, #4f46e5);
+            color: #fff;
+            font-size: 12px;
+            font-weight: 800;
+        }
+
+        .admin-profile-pill strong {
+            color: #f8fafc;
+            font-size: 11px;
+        }
+
+        .admin-profile-pill small {
+            display: block;
+            margin-top: 2px;
+            color: #64748b;
+            font-size: 9px;
+        }
+
+        .admin-section-eyebrow {
+            margin-bottom: 5px;
+            color: #818cf8;
+            font-size: 10px;
+            font-weight: 800;
+            letter-spacing: 1.4px;
+        }
+
+        .admin-page-title {
+            margin: 0 0 6px;
+            color: #f8fafc;
+            font: 800 28px 'Outfit', sans-serif;
+        }
+
+        .admin-page-subtitle {
+            margin: 0;
+            color: #94a3b8;
+            font-size: 13px;
+        }
+
+        .admin-page-actions {
+            display: flex;
+            align-items: center;
+            gap: 9px;
+            flex-wrap: wrap;
+        }
+
+        .system-active-pill,
+        .refresh-button,
+        .primary-page-action {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 7px;
+            min-height: 39px;
+            padding: 8px 12px;
+            border-radius: 9px;
+            font-size: 11px;
+            font-weight: 750;
+            white-space: nowrap;
+        }
+
+        .system-active-pill {
+            border: 1px solid rgba(16, 185, 129, 0.24);
+            background: rgba(16, 185, 129, 0.1);
+            color: #34d399;
+        }
+
+        .refresh-button {
+            border: 1px solid var(--pro-border);
+            background: rgba(255,255,255,0.03);
+            color: #cbd5e1;
+            cursor: pointer;
+        }
+
+        .primary-page-action {
+            border: 0;
+            background: linear-gradient(135deg, #6366f1, #4f46e5);
+            color: #fff;
+            box-shadow: 0 7px 18px rgba(79,70,229,0.22);
+            cursor: pointer;
+        }
+
+        .registered-accounts-heading {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-end;
+            gap: 12px;
+            margin-bottom: 18px;
+        }
+
+        .registered-accounts-heading h2 {
+            margin: 0 0 5px;
+            color: #f8fafc;
+            font-size: 18px;
+        }
+
+        .registered-accounts-heading p {
+            margin: 0;
+            color: #64748b;
+            font-size: 12px;
+        }
+
+        .overview-settings-card {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 18px;
+            padding: 22px 24px;
+            border: 1px solid var(--pro-border);
+            border-radius: 16px;
+            background: rgba(15, 20, 32, 0.72);
+        }
+
+        .overview-settings-card h2 {
+            margin: 3px 0 6px;
+            color: #f8fafc;
+            font-size: 18px;
+        }
+
+        .overview-settings-card p {
+            margin: 0;
+            color: #94a3b8;
+            font-size: 12px;
+        }
+
+        .overview-settings-card code {
+            color: #c4b5fd;
+        }
+
+        .overview-setting-status {
+            padding: 8px 11px;
+            border-radius: 999px;
+            background: rgba(16, 185, 129, 0.12);
+            color: #34d399;
+            font-size: 11px;
+            font-weight: 700;
+            white-space: nowrap;
+        }
+
+        .users-toolbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 14px;
+            flex-wrap: wrap;
+            margin-bottom: 20px;
+        }
+
+        .users-search {
+            position: relative;
+            width: min(100%, 360px);
+        }
+
+        .users-search i {
+            position: absolute;
+            top: 50%;
+            left: 13px;
+            color: #64748b;
+            transform: translateY(-50%);
+        }
+
+        .users-search input {
+            width: 100%;
+            min-height: 42px;
+            padding: 10px 12px 10px 38px;
+            border: 1px solid var(--pro-border);
+            border-radius: 10px;
+            background: rgba(5, 7, 11, 0.7);
+            color: #f8fafc;
+            font: inherit;
+            font-size: 12px;
+            box-sizing: border-box;
+        }
+
+        .user-filter-pills {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 7px;
+        }
+
+        .user-filter-pill {
+            min-height: 36px;
+            padding: 7px 11px;
+            border: 1px solid var(--pro-border);
+            border-radius: 999px;
+            background: rgba(255,255,255,0.03);
+            color: #94a3b8;
+            font-size: 11px;
+            font-weight: 700;
+            cursor: pointer;
+        }
+
+        .user-filter-pill.active {
+            border-color: rgba(129, 140, 248, 0.45);
+            background: rgba(99, 102, 241, 0.18);
+            color: #c7d2fe;
+        }
+
+        .user-filter-pill span {
+            margin-left: 5px;
+            opacity: 0.75;
+        }
+
+        .user-profile-cell {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            min-width: 190px;
+        }
+
+        .user-avatar-initial {
+            display: grid;
+            width: 36px;
+            height: 36px;
+            flex: 0 0 36px;
+            place-items: center;
+            border: 1px solid rgba(129, 140, 248, 0.25);
+            border-radius: 50%;
+            background: rgba(99, 102, 241, 0.16);
+            color: #c7d2fe;
+            font-size: 13px;
+            font-weight: 800;
+        }
+
+        .user-profile-meta strong,
+        .user-profile-meta small {
+            display: block;
+        }
+
+        .user-profile-meta strong {
+            color: #f8fafc;
+        }
+
+        .user-profile-meta small {
+            max-width: 190px;
+            margin-top: 3px;
+            color: #64748b;
+            font-size: 11px;
+            overflow-wrap: anywhere;
+        }
+
+        .user-role-badge {
+            display: inline-flex;
+            padding: 5px 9px;
+            border-radius: 999px;
+            background: rgba(148, 163, 184, 0.12);
+            color: #cbd5e1;
+            font-size: 10px;
+            font-weight: 800;
+        }
+
+        .user-role-badge.admin {
+            background: rgba(168, 85, 247, 0.15);
+            color: #d8b4fe;
+        }
+
+        .user-activity-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 5px 8px;
+            border-radius: 999px;
+            background: rgba(56, 189, 248, 0.1);
+            color: #7dd3fc;
+            font-size: 10px;
+            font-weight: 700;
+        }
+
+        .booking-status-badge {
+            display: block;
+            width: max-content;
+            max-width: 100%;
+            padding: 5px 8px;
+            border: 1px solid rgba(16, 185, 129, 0.22);
+            border-radius: 999px;
+            background: rgba(16, 185, 129, 0.1);
+            color: #34d399;
+            font-size: 10px;
+            font-weight: 800;
+        }
+
+        .booking-status-badge.cancelled {
+            border-color: rgba(239, 68, 68, 0.35);
+            background: rgba(220, 38, 38, 0.14);
+            color: #ef4444;
+        }
+
+        .booking-status-badge.payment {
+            border-color: rgba(148, 163, 184, 0.2);
+            background: rgba(148, 163, 184, 0.08);
+            color: #cbd5e1;
+        }
+
+        .booking-status-form {
+            display: grid;
+            gap: 5px;
+            min-width: 128px;
+            margin-top: 7px;
+        }
+
+        .booking-status-form select {
+            width: 100%;
+            min-height: 34px;
+            padding: 5px 7px;
+            border: 1px solid var(--status-color, var(--pro-border));
+            border-radius: 7px;
+            background: var(--status-background, rgba(5, 7, 11, 0.75));
+            color: var(--status-color, #cbd5e1);
+            font-size: 10px;
+            font-weight: 700;
         }
 
         /* --- LIVE DYNAMIC BACKGROUND GLOW EFFECTS --- */
@@ -336,9 +1036,9 @@ $reports_list = $conn->query("
                 transform: translate(-40px, 50px) scale(0.9);
             }
         }
-        
+
         h1, h2, h3, h4, h5 { font-family: 'Outfit', sans-serif; }
-        
+
         /* Pro Admin Topbar with Glassmorphism */
         .pro-topbar {
             background: rgba(11, 15, 25, 0.65);
@@ -354,7 +1054,7 @@ $reports_list = $conn->query("
             z-index: 1000;
             box-shadow: 0 10px 30px rgba(0,0,0,0.3);
         }
-        
+
         .pro-logo {
             display: flex;
             align-items: center;
@@ -376,7 +1076,7 @@ $reports_list = $conn->query("
             font-size: 18px;
             box-shadow: 0 8px 20px rgba(99, 102, 241, 0.4);
         }
-        
+
         .pro-badge {
             background: linear-gradient(135deg, rgba(99,102,241,0.2), rgba(168,85,247,0.2));
             color: #a5b4fc;
@@ -388,7 +1088,7 @@ $reports_list = $conn->query("
             letter-spacing: 1px;
             text-transform: uppercase;
         }
-        
+
         /* Container */
         .pro-container {
             max-width: 1500px;
@@ -425,7 +1125,7 @@ $reports_list = $conn->query("
             border: 1px solid var(--pro-border);
             width: fit-content;
         }
-        
+
         .pro-tab-btn {
             background: transparent;
             border: none;
@@ -441,12 +1141,12 @@ $reports_list = $conn->query("
             transition: all 0.25s ease;
             font-family: 'Outfit', sans-serif;
         }
-        
+
         .pro-tab-btn:hover {
             color: #fff;
             background: rgba(255, 255, 255, 0.04);
         }
-        
+
         .pro-tab-btn.active {
             background: linear-gradient(135deg, #6366f1, #4f46e5);
             color: #fff;
@@ -459,7 +1159,7 @@ $reports_list = $conn->query("
             border-collapse: separate;
             border-spacing: 0;
         }
-        
+
         .pro-table th {
             background: rgba(5, 7, 11, 0.6);
             color: #94a3b8;
@@ -471,7 +1171,7 @@ $reports_list = $conn->query("
             border-bottom: 1px solid var(--pro-border);
             font-family: 'Outfit', sans-serif;
         }
-        
+
         .pro-table td {
             padding: 16px 18px;
             border-bottom: 1px solid var(--pro-border);
@@ -479,11 +1179,11 @@ $reports_list = $conn->query("
             color: #cbd5e1;
             vertical-align: middle;
         }
-        
+
         .pro-table tbody tr {
             transition: background 0.2s ease;
         }
-        
+
         .pro-table tbody tr:hover {
             background: var(--pro-surface-hover);
         }
@@ -491,6 +1191,194 @@ $reports_list = $conn->query("
         .table-responsive {
             max-width: 100%;
             overflow-x: auto;
+        }
+
+        #usersTab .pro-table {
+            min-width: 1040px;
+        }
+
+        .account-actions {
+            display: flex;
+            align-items: center;
+            gap: 7px;
+            min-width: 330px;
+        }
+
+        .account-actions form {
+            margin: 0;
+        }
+
+        .account-edit-button,
+        .account-status-button,
+        .account-delete-button {
+            min-height: 36px;
+            padding: 8px 10px;
+            border-radius: 8px;
+            font-size: 12px;
+            font-weight: 700;
+            white-space: nowrap;
+            cursor: pointer;
+        }
+
+        .account-edit-button {
+            color: #c4b5fd;
+            background: rgba(139, 92, 246, 0.12);
+            border: 1px solid rgba(139, 92, 246, 0.28);
+        }
+
+        .account-status-button {
+            color: #fbbf24;
+            background: rgba(245, 158, 11, 0.1);
+            border: 1px solid rgba(245, 158, 11, 0.25);
+        }
+
+        .account-status-button.reactivate {
+            color: #34d399;
+            background: rgba(16, 185, 129, 0.1);
+            border-color: rgba(16, 185, 129, 0.25);
+        }
+
+        .account-delete-button {
+            color: #f87171;
+            background: rgba(239, 68, 68, 0.1);
+            border: 1px solid rgba(239, 68, 68, 0.25);
+        }
+
+        .account-badge {
+            display: inline-flex;
+            align-items: center;
+            border-radius: 999px;
+            padding: 5px 9px;
+            font-size: 11px;
+            font-weight: 700;
+        }
+
+        .account-badge.active,
+        .account-badge.verified {
+            color: #34d399;
+            background: rgba(16, 185, 129, 0.12);
+        }
+
+        .account-badge.suspended,
+        .account-badge.unverified {
+            color: #fbbf24;
+            background: rgba(245, 158, 11, 0.12);
+        }
+
+        .account-modal {
+            position: fixed;
+            inset: 0;
+            z-index: 10000;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 18px;
+            overflow-y: auto;
+            background: rgba(2, 4, 10, 0.82);
+            backdrop-filter: blur(10px);
+        }
+
+        .account-modal-card {
+            width: min(100%, 620px);
+            max-height: calc(100dvh - 36px);
+            overflow-y: auto;
+            padding: 24px;
+            border: 1px solid rgba(99, 102, 241, 0.26);
+            border-radius: 18px;
+            background: #0e131f;
+            box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+        }
+
+        .account-modal-header,
+        .account-modal-actions {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+        }
+
+        .account-modal-header {
+            margin-bottom: 20px;
+        }
+
+        .account-modal-kicker {
+            color: #a5b4fc;
+            font-size: 10px;
+            font-weight: 800;
+            letter-spacing: 1.2px;
+        }
+
+        .account-modal-header h2 {
+            margin-top: 4px;
+            color: #fff;
+            font-size: 22px;
+        }
+
+        .account-modal-close {
+            width: 38px;
+            height: 38px;
+            color: #cbd5e1;
+            border: 1px solid var(--pro-border);
+            border-radius: 10px;
+            background: rgba(255,255,255,0.04);
+            font-size: 24px;
+            cursor: pointer;
+        }
+
+        .account-form-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 15px;
+        }
+
+        .account-form-grid label {
+            display: grid;
+            gap: 7px;
+            color: #cbd5e1;
+            font-size: 12px;
+            font-weight: 700;
+        }
+
+        .account-password-field {
+            grid-column: 1 / -1;
+        }
+
+        .account-form-grid input,
+        .account-form-grid select {
+            width: 100%;
+            min-height: 42px;
+            padding: 10px 12px;
+            color: #f8fafc;
+            border: 1px solid var(--pro-border);
+            border-radius: 9px;
+            background: #080b12;
+            font: inherit;
+        }
+
+        .account-modal-actions {
+            justify-content: flex-end;
+            margin-top: 22px;
+        }
+
+        .account-cancel-button,
+        .account-save-button {
+            min-height: 42px;
+            padding: 10px 15px;
+            border-radius: 9px;
+            font-weight: 700;
+            cursor: pointer;
+        }
+
+        .account-cancel-button {
+            color: #cbd5e1;
+            border: 1px solid var(--pro-border);
+            background: transparent;
+        }
+
+        .account-save-button {
+            color: #fff;
+            border: 0;
+            background: linear-gradient(135deg, #6366f1, #4f46e5);
         }
 
         .reports-toolbar {
@@ -620,33 +1508,125 @@ $reports_list = $conn->query("
         }
 
         @media (max-width: 760px) {
+            body {
+                padding-left: 0;
+            }
+
+            .admin-sidebar {
+                transform: translateX(-100%);
+                transition: transform 0.22s ease;
+            }
+
+            body.admin-sidebar-open .admin-sidebar {
+                transform: translateX(0);
+            }
+
+            .admin-sidebar-backdrop {
+                position: fixed;
+                inset: 0;
+                z-index: 1150;
+                background: rgba(0, 0, 0, 0.62);
+            }
+
+            body.admin-sidebar-open .admin-sidebar-backdrop {
+                display: block;
+            }
+
+            .admin-menu-toggle {
+                display: grid;
+                place-items: center;
+                flex: 0 0 40px;
+            }
+
             .pro-topbar {
-                padding: 12px 16px;
+                padding: 11px 14px;
                 gap: 10px;
             }
 
+            .admin-topbar-left {
+                min-width: 0;
+                gap: 9px;
+            }
+
+            .pro-topbar {
+                justify-content: space-between;
+            }
+
             .pro-logo {
-                gap: 8px;
-                font-size: 15px;
+                gap: 6px;
+                font-size: 13px;
             }
 
             .pro-logo-icon {
-                width: 34px;
-                height: 34px;
+                width: 30px;
+                height: 30px;
             }
 
             .pro-badge {
                 font-size: 9px;
                 padding: 4px 6px;
+                display: none;
             }
 
             .admin-profile {
                 display: none;
             }
 
+            .admin-indicator {
+                display: none;
+            }
+
+            .admin-profile-pill {
+                gap: 0;
+                padding: 4px;
+            }
+
+            .admin-profile-pill strong {
+                display: none;
+            }
+
+            .admin-notification-link {
+                width: 36px;
+                height: 36px;
+            }
+
+            .admin-topbar-actions {
+                gap: 7px;
+            }
+
             .pro-container {
                 margin: 22px auto;
                 padding: 0 14px 50px;
+            }
+
+            .admin-page-title {
+                font-size: 24px;
+            }
+
+            .admin-page-actions {
+                width: 100%;
+            }
+
+            .admin-page-actions > * {
+                flex: 1 1 auto;
+            }
+
+            .users-toolbar {
+                align-items: stretch;
+            }
+
+            .users-search {
+                width: 100%;
+            }
+
+            .user-filter-pills {
+                overflow-x: auto;
+                flex-wrap: nowrap;
+                padding-bottom: 4px;
+            }
+
+            .user-filter-pill {
+                flex: 0 0 auto;
             }
 
             .pro-tabs-wrapper {
@@ -671,6 +1651,16 @@ $reports_list = $conn->query("
             .report-table {
                 min-width: 920px;
             }
+
+            .account-modal {
+                align-items: flex-start;
+                padding: 12px;
+            }
+
+            .account-modal-card {
+                max-height: calc(100dvh - 24px);
+                padding: 18px;
+            }
         }
 
         @media (max-width: 400px) {
@@ -682,8 +1672,132 @@ $reports_list = $conn->query("
                 display: none;
             }
 
+            .admin-profile-pill > span:last-child {
+                display: none;
+            }
+
             .pro-topbar > div:last-child > a {
                 padding: 8px 10px !important;
+            }
+
+            .overview-settings-card {
+                align-items: flex-start;
+                flex-direction: column;
+                padding: 18px;
+            }
+
+            .account-form-grid {
+                grid-template-columns: minmax(0, 1fr);
+            }
+
+            .account-modal-actions {
+                flex-direction: column-reverse;
+                align-items: stretch;
+            }
+
+            .account-modal-actions button {
+                width: 100%;
+            }
+        }
+
+        html[data-theme="light"] body {
+            background: #f4f6fb !important;
+            color: #172033 !important;
+        }
+
+        html[data-theme="light"] .live-bg-container {
+            opacity: 0;
+        }
+
+        html[data-theme="light"] .admin-sidebar,
+        html[data-theme="light"] .pro-topbar {
+            background: #fff !important;
+            border-color: rgba(15, 23, 42, 0.13) !important;
+            box-shadow: 0 8px 26px rgba(15, 23, 42, 0.07);
+        }
+
+        html[data-theme="light"] .admin-sidebar-brand strong,
+        html[data-theme="light"] .admin-side-link,
+        html[data-theme="light"] .admin-sidebar-utility a,
+        html[data-theme="light"] .pro-logo,
+        html[data-theme="light"] .admin-profile-pill strong,
+        html[data-theme="light"] .registered-accounts-heading h2,
+        html[data-theme="light"] .overview-settings-card h2 {
+            color: #172033 !important;
+        }
+
+        html[data-theme="light"] .admin-sidebar-label,
+        html[data-theme="light"] .admin-sidebar-brand small,
+        html[data-theme="light"] .admin-indicator,
+        html[data-theme="light"] .admin-profile-pill small,
+        html[data-theme="light"] .admin-page-subtitle,
+        html[data-theme="light"] .registered-accounts-heading p,
+        html[data-theme="light"] .overview-settings-card p,
+        html[data-theme="light"] .user-profile-meta small {
+            color: #526174 !important;
+        }
+
+        html[data-theme="light"] .admin-side-link.active,
+        html[data-theme="light"] .admin-side-link:hover {
+            background: #f1f5f9 !important;
+            color: #9a3412 !important;
+        }
+
+        html[data-theme="light"] .admin-menu-toggle,
+        html[data-theme="light"] .pro-card,
+        html[data-theme="light"] .overview-settings-card,
+        html[data-theme="light"] .account-modal-card {
+            background: #fff !important;
+            border-color: rgba(15, 23, 42, 0.14) !important;
+            color: #172033 !important;
+        }
+
+        html[data-theme="light"] .pro-table th {
+            background: #f1f5f9 !important;
+            color: #334155 !important;
+        }
+
+        html[data-theme="light"] .pro-table td,
+        html[data-theme="light"] .pro-table td strong {
+            color: #334155 !important;
+            border-color: rgba(15, 23, 42, 0.1) !important;
+        }
+
+        html[data-theme="light"] .pro-table tbody tr:hover {
+            background: #f8fafc !important;
+        }
+
+        html[data-theme="light"] .users-search input,
+        html[data-theme="light"] .booking-status-form select,
+        html[data-theme="light"] .account-modal-card input,
+        html[data-theme="light"] .account-modal-card select,
+        html[data-theme="light"] .account-modal-card textarea {
+            background: #fff !important;
+            border-color: rgba(15, 23, 42, 0.2) !important;
+            color: #172033 !important;
+        }
+
+        html[data-theme="light"] .user-filter-pill {
+            background: #fff;
+            border-color: rgba(15, 23, 42, 0.18);
+            color: #334155;
+        }
+
+        html[data-theme="light"] .admin-theme-selector {
+            min-width: 92px;
+        }
+
+        @media (max-width: 400px) {
+            .admin-theme-selector {
+                min-width: 76px !important;
+                width: 76px;
+                padding-left: 6px;
+                padding-right: 4px;
+                font-size: 10px;
+            }
+
+            .admin-profile-pill {
+                display: none;
             }
         }
     </style>
@@ -697,55 +1811,109 @@ $reports_list = $conn->query("
         <div class="glow-orb orb-3"></div>
     </div>
 
-    <!-- Pro Admin Topbar -->
-    <header class="pro-topbar">
-        <div class="pro-logo">
-            <div class="pro-logo-icon">
-                <i class="fa-solid fa-crown"></i>
+    <aside class="admin-sidebar" id="adminSidebar" aria-label="Admin navigation">
+        <div class="admin-sidebar-brand">
+            <div class="admin-sidebar-brand-icon"><i class="fa-solid fa-film"></i></div>
+            <div>
+                <strong>Admin Console</strong>
+                <small>PLATFORM CONTROL</small>
             </div>
-            <span>CINE PREMIERE</span>
-            <span class="pro-badge">PRO v2.5</span>
         </div>
-        <div style="display: flex; align-items: center; gap: 20px;">
-            <div class="admin-profile">
-                <span style="display: block; font-size: 14px; font-weight: 700; color: #fff;">Super Administrator</span>
-                <span style="font-size: 11px; color: #10b981; font-weight: 600;"><i class="fa-solid fa-circle" style="font-size: 8px;"></i> System Secure</span>
-            </div>
-            <a href="logout.php" class="btn btn-danger btn-sm" style="display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; font-weight: 600; border-radius: 10px; background: rgba(239,68,68,0.15); color: #f87171; border: 1px solid rgba(239,68,68,0.3); text-decoration: none;">
-                <i class="fa-solid fa-power-off"></i> Logout
+        <div class="admin-sidebar-label">NAVIGATION</div>
+        <nav class="admin-side-nav">
+            <a class="admin-side-link <?= $active_tab === 'overviewTab' ? 'active' : '' ?>" href="dashboard.php?tab=overviewTab">
+                <span><i class="fa-solid fa-chart-pie"></i> Dashboard</span>
             </a>
+            <a class="admin-side-link <?= $active_tab === 'usersTab' ? 'active' : '' ?>" href="dashboard.php?tab=usersTab">
+                <span><i class="fa-solid fa-users"></i> Users</span><span class="admin-side-count"><?= (int)$total_users ?></span>
+            </a>
+            <a class="admin-side-link <?= $active_tab === 'moviesTab' ? 'active' : '' ?>" href="dashboard.php?tab=moviesTab">
+                <span><i class="fa-solid fa-clapperboard"></i> Movies</span><span class="admin-side-count"><?= (int)$total_movies ?></span>
+            </a>
+            <a class="admin-side-link <?= $active_tab === 'bookingsTab' ? 'active' : '' ?>" href="dashboard.php?tab=bookingsTab">
+                <span><i class="fa-solid fa-ticket"></i> Bookings</span><span class="admin-side-count"><?= (int)$total_bookings ?></span>
+            </a>
+            <a class="admin-side-link <?= $active_tab === 'reportsTab' ? 'active' : '' ?>" href="dashboard.php?tab=reportsTab">
+                <span><i class="fa-solid fa-flag"></i> Reports</span><span class="admin-side-count"><?= (int)$total_reports ?></span>
+            </a>
+        </nav>
+        <div class="admin-sidebar-utility">
+            <a href="index.php"><span><i class="fa-solid fa-arrow-up-right-from-square"></i> View Theater</span></a>
+            <a href="dashboard.php?tab=overviewTab#settings"><span><i class="fa-solid fa-gear"></i> Settings</span></a>
+            <a href="logout.php" class="sign-out"><span><i class="fa-solid fa-right-from-bracket"></i> Sign Out</span></a>
+        </div>
+    </aside>
+    <div class="admin-sidebar-backdrop" id="adminSidebarBackdrop" onclick="closeAdminSidebar()"></div>
+
+    <!-- Console top bar -->
+    <header class="pro-topbar">
+        <div class="admin-topbar-left">
+            <button type="button" class="admin-menu-toggle" id="adminMenuToggle" aria-label="Open admin navigation" aria-expanded="false" onclick="toggleAdminSidebar()">
+                <i class="fa-solid fa-bars"></i>
+            </button>
+            <div class="pro-logo">
+                <div class="pro-logo-icon"><i class="fa-solid fa-crown"></i></div>
+                <span>CINE PREMIERE</span>
+                <span class="pro-badge">PRO v2.5</span>
+            </div>
+        </div>
+        <div class="admin-topbar-actions">
+            <label class="sr-only" for="adminThemeSelect">Color theme</label>
+            <select id="adminThemeSelect" class="theme-selector admin-theme-selector" data-theme-select aria-label="Color theme">
+                <option value="system">System</option>
+                <option value="light">Light</option>
+                <option value="dark">Dark</option>
+            </select>
+            <span class="admin-indicator"><span class="online-dot"></span> SYSTEM ONLINE</span>
+            <a class="admin-notification-link" href="dashboard.php?tab=reportsTab" aria-label="<?= (int)$pending_reports ?> pending reports">
+                <i class="fa-regular fa-bell"></i>
+                <?php if ($pending_reports > 0): ?><span><?= min((int)$pending_reports, 99) ?></span><?php endif; ?>
+            </a>
+            <div class="admin-profile-pill">
+                <span class="admin-profile-avatar"><?= htmlspecialchars(strtoupper(substr($admin_display_name, 0, 1)), ENT_QUOTES, 'UTF-8') ?></span>
+                <span>
+                    <strong><?= htmlspecialchars($admin_display_name, ENT_QUOTES, 'UTF-8') ?></strong>
+                    <small>Administrator</small>
+                </span>
+            </div>
         </div>
     </header>
 
     <main class="pro-container">
-        
-        <!-- Top Action Header -->
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 35px; flex-wrap: wrap; gap: 20px;">
+
+        <!-- Page heading -->
+        <div style="display:flex; justify-content:space-between; align-items:flex-end; margin-bottom:28px; flex-wrap:wrap; gap:18px;">
             <div>
-                <h1 style="font-size: 32px; margin: 0 0 8px 0; color: #fff; font-weight: 800;">Executive Dashboard</h1>
-                <p style="color: #94a3b8; font-size: 15px; margin: 0;">Real-time management portal for global cinema operations & bookings.</p>
+                <div class="admin-section-eyebrow">CONSOLE / <?= htmlspecialchars(strtoupper(str_replace('Tab', '', $active_tab)), ENT_QUOTES, 'UTF-8') ?></div>
+                <h1 class="admin-page-title"><?= htmlspecialchars($admin_page_title, ENT_QUOTES, 'UTF-8') ?></h1>
+                <p class="admin-page-subtitle"><?= htmlspecialchars($admin_page_subtitle, ENT_QUOTES, 'UTF-8') ?></p>
             </div>
-            <div>
-                <button onclick="document.getElementById('addMovieModal').style.display='flex'" class="btn btn-accent" style="display: inline-flex; align-items: center; gap: 10px; padding: 12px 24px; border-radius: 12px; font-weight: 700; background: linear-gradient(135deg, #6366f1, #4f46e5); box-shadow: 0 10px 25px rgba(99,102,241,0.4); cursor: pointer; border: none; color: white;">
-                    <i class="fa-solid fa-plus-circle fa-lg"></i> Add New Movie
-                </button>
+            <div class="admin-page-actions">
+                <span class="system-active-pill"><i class="fa-solid fa-circle-check"></i> System Active</span>
+                <button type="button" class="refresh-button" onclick="window.location.reload()"><i class="fa-solid fa-rotate"></i> Refresh</button>
+                <?php if ($active_tab === 'usersTab'): ?>
+                    <button type="button" class="primary-page-action" onclick="openCreateCustomerModal()"><i class="fa-solid fa-user-plus"></i> Add User</button>
+                <?php elseif (in_array($active_tab, ['overviewTab', 'moviesTab'], true)): ?>
+                    <button type="button" class="primary-page-action" onclick="document.getElementById('addMovieModal').style.display='flex'"><i class="fa-solid fa-plus"></i> Add Movie</button>
+                <?php endif; ?>
             </div>
         </div>
 
         <?php if($msg != "" || isset($_GET['msg'])): ?>
             <div style="padding: 16px 20px; background: rgba(16,185,129,0.12); border: 1px solid rgba(16,185,129,0.35); color: #34d399; border-radius: 12px; margin-bottom: 30px; display: flex; align-items: center; gap: 12px; font-weight: 500;">
-                <i class="fa-solid fa-circle-check" style="font-size: 20px;"></i> 
+                <i class="fa-solid fa-circle-check" style="font-size: 20px;"></i>
                 <span><?= htmlspecialchars($msg ?: "Action performed successfully.", ENT_QUOTES, 'UTF-8') ?></span>
             </div>
         <?php endif; ?>
 
         <?php if($err != ""): ?>
             <div style="padding: 16px 20px; background: rgba(239,68,68,0.12); border: 1px solid rgba(239,68,68,0.35); color: #f87171; border-radius: 12px; margin-bottom: 30px; display: flex; align-items: center; gap: 12px; font-weight: 500;">
-                <i class="fa-solid fa-triangle-exclamation" style="font-size: 20px;"></i> 
+                <i class="fa-solid fa-triangle-exclamation" style="font-size: 20px;"></i>
                 <span><?= htmlspecialchars($err, ENT_QUOTES, 'UTF-8') ?></span>
             </div>
         <?php endif; ?>
 
+        <section id="overviewTab" class="tab-pane" style="<?= $active_tab === 'overviewTab' ? '' : 'display:none;' ?>">
         <!-- KPI Metric Cards -->
         <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 24px; margin-bottom: 40px;">
             <div class="pro-card" style="padding: 24px; display: flex; align-items: center; gap: 20px; border-left: 5px solid #10b981;">
@@ -789,21 +1957,15 @@ $reports_list = $conn->query("
             </div>
         </div>
 
-        <!-- Pro Tab Navigation Bar -->
-        <div class="pro-tabs-wrapper" role="tablist" aria-label="Admin sections">
-            <button type="button" data-tab-target="moviesTab" onclick="switchTab('moviesTab', this)" class="pro-tab-btn <?= $active_tab === 'moviesTab' ? 'active' : '' ?>">
-                <i class="fa-solid fa-clapperboard"></i> Movies Catalog
-            </button>
-            <button type="button" data-tab-target="bookingsTab" onclick="switchTab('bookingsTab', this)" class="pro-tab-btn <?= $active_tab === 'bookingsTab' ? 'active' : '' ?>">
-                <i class="fa-solid fa-receipt"></i> Customer Bookings & Verification
-            </button>
-            <button type="button" data-tab-target="usersTab" onclick="switchTab('usersTab', this)" class="pro-tab-btn <?= $active_tab === 'usersTab' ? 'active' : '' ?>">
-                <i class="fa-solid fa-users"></i> Customer Accounts
-            </button>
-            <button type="button" data-tab-target="reportsTab" onclick="switchTab('reportsTab', this)" class="pro-tab-btn <?= $active_tab === 'reportsTab' ? 'active' : '' ?>">
-                <i class="fa-solid fa-flag"></i> User Reports
-            </button>
+        <div id="settings" class="overview-settings-card">
+            <div>
+                <span class="admin-section-eyebrow">SYSTEM SETTINGS</span>
+                <h2>Environment & Database</h2>
+                <p>Connection details are managed through the server environment and <code>db.php</code>.</p>
+            </div>
+            <span class="overview-setting-status"><i class="fa-solid fa-shield-halved"></i> Secure configuration</span>
         </div>
+        </section>
 
         <!-- TAB 1: MOVIES CATALOG -->
         <div id="moviesTab" class="tab-pane pro-card" style="padding: 24px;<?= $active_tab === 'moviesTab' ? '' : ' display:none;' ?>">
@@ -822,7 +1984,7 @@ $reports_list = $conn->query("
                     </thead>
                     <tbody>
                         <?php if($movies && $movies->num_rows > 0): ?>
-                            <?php while($m = $movies->fetch_assoc()): 
+                            <?php while($m = $movies->fetch_assoc()):
                                 $poster = !empty($m['poster_image']) ? $m['poster_image'] : 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=200';
                             ?>
                                 <tr>
@@ -886,26 +2048,25 @@ $reports_list = $conn->query("
                             <th>Seats</th>
                             <th>Amount</th>
                             <th>Txn Ref</th>
-                            <th>Payment Status</th>
+                            <th>Booking / Payment</th>
                             <th style="text-align: center;">Receipt</th>
                             <th style="text-align: right;">Date</th>
                         </tr>
                     </thead>
                     <tbody>
                         <?php if($bookings && $bookings->num_rows > 0): ?>
-                            <?php while($b = $bookings->fetch_assoc()): 
+                            <?php while($b = $bookings->fetch_assoc()):
                                 $ticket_code = $b['ticket_code'] ?: ('CW-' . str_pad($b['id'], 6, '0', STR_PAD_LEFT));
                                 $receipt_image = !empty($b['payment_screenshot']) ? $b['payment_screenshot'] : (strpos($b['transaction_id'], 'uploads/') !== false ? $b['transaction_id'] : '');
-                                
-                                $status_color = "#f59e0b";
-                                $status_bg = "rgba(245, 158, 11, 0.1)";
-                                if($b['payment_status'] == 'Success' || $b['payment_status'] == 'Verified') {
-                                    $status_color = "#34d399";
-                                    $status_bg = "rgba(16, 185, 129, 0.1)";
-                                } elseif($b['payment_status'] == 'Cancelled') {
-                                    $status_color = "#f87171";
-                                    $status_bg = "rgba(239, 68, 68, 0.1)";
-                                }
+                                $booking_cancelled = theaterBookingIsCancelled($b);
+                                $payment_status = strtolower(trim((string)($b['payment_status'] ?? 'pending')));
+                                $payment_status = in_array($payment_status, ['refund', 'refunded'], true) ? 'Refunded' : ucfirst($payment_status);
+                                $status_color = $booking_cancelled || $payment_status === 'Refunded'
+                                    ? '#ef4444'
+                                    : (in_array($payment_status, ['Success', 'Verified'], true) ? '#34d399' : '#f59e0b');
+                                $status_bg = $booking_cancelled || $payment_status === 'Refunded'
+                                    ? 'rgba(239, 68, 68, 0.12)'
+                                    : (in_array($payment_status, ['Success', 'Verified'], true) ? 'rgba(16, 185, 129, 0.1)' : 'rgba(245, 158, 11, 0.1)');
                             ?>
                                 <tr>
                                     <td>
@@ -930,13 +2091,24 @@ $reports_list = $conn->query("
                                         </span>
                                     </td>
                                     <td>
-                                        <form method="POST" style="margin: 0;">
+                                        <span class="booking-status-badge <?= $booking_cancelled ? 'cancelled' : 'active' ?>">
+                                            <?= $booking_cancelled ? 'Cancelled' : 'Active' ?>
+                                        </span>
+                                        <span class="booking-status-badge <?= $payment_status === 'Refunded' ? 'cancelled' : 'payment' ?>" style="margin-top:5px;">
+                                            <?= htmlspecialchars($payment_status, ENT_QUOTES, 'UTF-8') ?>
+                                        </span>
+                                        <form method="POST" class="booking-status-form">
                                             <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
                                             <input type="hidden" name="booking_id" value="<?= $b['id'] ?>">
-                                            <select name="status" style="padding: 7px 12px; font-size: 12px; width: 120px; background: <?= $status_bg ?>; color: <?= $status_color ?>; border: 1px solid <?= $status_color ?>40; border-radius: 8px; font-weight: 700; outline: none; cursor: pointer;" onchange="this.form.submit();">
-                                                <option value="Success" <?= ($b['payment_status'] == 'Success') ? 'selected' : '' ?> style="background: #0f1420; color: #34d399;">Success</option>
-                                                <option value="Pending" <?= ($b['payment_status'] == 'Pending') ? 'selected' : '' ?> style="background: #0f1420; color: #f59e0b;">Pending</option>
-                                                <option value="Cancelled" <?= ($b['payment_status'] == 'Cancelled') ? 'selected' : '' ?> style="background: #0f1420; color: #f87171;">Cancelled</option>
+                                            <select name="booking_status" aria-label="Booking status" onchange="this.form.submit();">
+                                                <option value="active" <?= !$booking_cancelled ? 'selected' : '' ?>>Active</option>
+                                                <option value="cancelled" <?= $booking_cancelled ? 'selected' : '' ?>>Cancelled</option>
+                                            </select>
+                                            <select name="payment_status" aria-label="Payment status" onchange="this.form.submit();" style="--status-color:<?= $status_color ?>; --status-background:<?= $status_bg ?>;">
+                                                <option value="Success" <?= $payment_status === 'Success' ? 'selected' : '' ?>>Success</option>
+                                                <option value="Verified" <?= $payment_status === 'Verified' ? 'selected' : '' ?>>Verified</option>
+                                                <option value="Pending" <?= $payment_status === 'Pending' ? 'selected' : '' ?>>Pending</option>
+                                                <option value="Refunded" <?= $payment_status === 'Refunded' ? 'selected' : '' ?>>Refunded</option>
                                             </select>
                                             <input type="hidden" name="update_payment_status" value="1">
                                         </form>
@@ -965,58 +2137,190 @@ $reports_list = $conn->query("
 
         <!-- TAB 3: REGISTERED CUSTOMERS -->
         <div id="usersTab" class="tab-pane pro-card" style="padding: 24px;<?= $active_tab === 'usersTab' ? '' : ' display:none;' ?>">
+            <div class="registered-accounts-heading">
+                <div>
+                    <h2>Registered Accounts</h2>
+                    <p>Search by name, email, or account ID and manage access safely.</p>
+                </div>
+            </div>
+            <div class="users-toolbar">
+                <div class="users-search">
+                    <i class="fa-solid fa-magnifying-glass"></i>
+                    <input type="search" id="usersSearch" placeholder="Search name, email, or account ID" aria-label="Search registered accounts">
+                </div>
+                <div class="user-filter-pills" role="group" aria-label="Filter customer accounts">
+                    <button type="button" class="user-filter-pill active" data-user-filter="all">All <span><?= (int)$user_filter_counts['all'] ?></span></button>
+                    <button type="button" class="user-filter-pill" data-user-filter="active">Active <span><?= (int)$user_filter_counts['active'] ?></span></button>
+                    <button type="button" class="user-filter-pill" data-user-filter="suspended">Suspended <span><?= (int)$user_filter_counts['suspended'] ?></span></button>
+                    <button type="button" class="user-filter-pill" data-user-filter="admin">Admins <span><?= (int)$user_filter_counts['admins'] ?></span></button>
+                </div>
+            </div>
             <div class="table-responsive">
-                <table class="pro-table">
+                <table class="pro-table" id="usersTable">
                     <thead>
                         <tr>
-                            <th>User ID</th>
-                            <th>Name</th>
-                            <th>Email Address</th>
-                            <th>Phone</th>
-                            <th>Registered Date</th>
-                            <th>Action</th>
+                            <th>ID</th>
+                            <th>USER PROFILE</th>
+                            <th>EMAIL</th>
+                            <th>ROLE</th>
+                            <th>STATUS</th>
+                            <th>MEMBER SINCE</th>
+                            <th>ACTIVITY</th>
+                            <th>ACTIONS</th>
                         </tr>
                     </thead>
                     <tbody>
-                        <?php if($users_list && $users_list->num_rows > 0): ?>
-                            <?php while($u = $users_list->fetch_assoc()): ?>
+                        <?php if($users_rows): ?>
+                            <?php foreach($users_rows as $u): ?>
                                 <?php
-                                    $user_role = strtolower(trim((string)($u['role'] ?? '')));
-                                    $active_admin_identity = strtolower(trim((string)($_SESSION['admin_email'] ?? $_SESSION['admin_user'] ?? $_SESSION['admin'] ?? '')));
-                                    $user_identity_matches_admin = $active_admin_identity !== ''
-                                        && in_array($active_admin_identity, [strtolower((string)$u['email']), strtolower((string)$u['name'])], true);
-                                    $user_is_admin = !empty($u['is_admin'])
-                                        || in_array($user_role, ['admin', 'super_admin', 'administrator'], true)
-                                        || in_array((int)$u['id'], $protected_admin_user_ids, true)
-                                        || $user_identity_matches_admin;
+                                    $user_is_admin = isProtectedCustomerAccount($u, $protected_admin_user_ids);
+                                    $user_status = strtolower(trim((string)($u['account_status'] ?? 'active')));
+                                    if (!in_array($user_status, ['active', 'suspended'], true)) {
+                                        $user_status = 'active';
+                                    }
+                                    $user_role = $user_is_admin ? 'admin' : strtolower(trim((string)($u['role'] ?? 'member')));
+                                    $user_role = $user_role === 'admin' ? 'admin' : 'member';
+                                    $activity = $user_activity[(int)$u['id']] ?? ['booking_count' => 0, 'ticket_count' => 0];
+                                    $user_edit_payload = [
+                                        'id' => (int)$u['id'],
+                                        'name' => (string)$u['name'],
+                                        'email' => (string)$u['email'],
+                                        'phone' => (string)($u['phone'] ?? ''),
+                                        'role' => $user_role,
+                                        'is_verified' => (int)($u['is_verified'] ?? 0),
+                                        'account_status' => $user_status,
+                                    ];
+                                    $user_search_text = strtolower((string)$u['name'] . ' ' . (string)$u['email'] . ' ' . (int)$u['id']);
                                 ?>
-                                <tr>
-                                    <td><span style="color: #818cf8; font-weight: 700;">#<?= $u['id'] ?></span></td>
-                                    <td><strong style="color: #fff;"><?= htmlspecialchars($u['name']) ?></strong></td>
-                                    <td><?= htmlspecialchars($u['email']) ?></td>
-                                    <td><span style="color: #38bdf8;"><?= htmlspecialchars($u['phone'] ?: 'N/A') ?></span></td>
-                                    <td style="color: #94a3b8;"><?= date('M d, Y', strtotime($u['created_at'] ?? 'now')) ?></td>
+                                <tr data-user-search="<?= htmlspecialchars($user_search_text, ENT_QUOTES, 'UTF-8') ?>" data-user-status="<?= htmlspecialchars($user_status, ENT_QUOTES, 'UTF-8') ?>" data-user-role="<?= htmlspecialchars($user_role, ENT_QUOTES, 'UTF-8') ?>">
+                                    <td><span style="color:#818cf8; font-weight:800;">#<?= (int)$u['id'] ?></span></td>
+                                    <td>
+                                        <div class="user-profile-cell">
+                                            <span class="user-avatar-initial"><?= htmlspecialchars(strtoupper(substr(trim((string)$u['name']), 0, 1)), ENT_QUOTES, 'UTF-8') ?></span>
+                                            <span class="user-profile-meta">
+                                                <strong><?= htmlspecialchars($u['name'], ENT_QUOTES, 'UTF-8') ?></strong>
+                                                <small>@<?= htmlspecialchars(strstr((string)$u['email'], '@', true) ?: 'member', ENT_QUOTES, 'UTF-8') ?></small>
+                                            </span>
+                                        </div>
+                                    </td>
+                                    <td><?= htmlspecialchars($u['email'], ENT_QUOTES, 'UTF-8') ?></td>
+                                    <td><span class="user-role-badge <?= $user_role ?>"><?= $user_role === 'admin' ? 'Admin' : 'Member' ?></span></td>
+                                    <td>
+                                        <span class="account-badge <?= $user_status === 'suspended' ? 'suspended' : 'active' ?>">
+                                            <?= ucfirst($user_status) ?>
+                                        </span>
+                                    </td>
+                                    <td style="color:#94a3b8; white-space:nowrap;"><?= date('M d, Y', strtotime($u['created_at'] ?? 'now')) ?></td>
+                                    <td>
+                                        <span class="user-activity-pill"><i class="fa-solid fa-receipt"></i> <?= (int)$activity['booking_count'] ?> bookings</span>
+                                        <span class="user-activity-pill" style="margin-top:5px;"><i class="fa-solid fa-ticket"></i> <?= (int)$activity['ticket_count'] ?> tickets</span>
+                                    </td>
                                     <td>
                                         <?php if ($user_is_admin): ?>
-                                            <span style="color:#94a3b8;">Protected admin</span>
+                                            <span class="user-role-badge admin">Protected admin</span>
                                         <?php else: ?>
-                                            <form method="POST" onsubmit="return confirm('Delete this customer account and its booking history? This cannot be undone.');">
-                                                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
-                                                <input type="hidden" name="user_id" value="<?= (int)$u['id'] ?>">
-                                                <button type="submit" name="delete_user" class="btn btn-danger btn-sm" style="border-radius:8px; padding:8px 12px; background:rgba(239,68,68,0.15); color:#f87171; border:1px solid rgba(239,68,68,0.3); cursor:pointer;">
-                                                    <i class="fa-solid fa-trash-can"></i> Delete
+                                            <div class="account-actions">
+                                                <button type="button" class="account-edit-button" data-user="<?= htmlspecialchars(json_encode($user_edit_payload, JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_TAG | JSON_HEX_AMP), ENT_QUOTES, 'UTF-8') ?>">
+                                                    <i class="fa-solid fa-user-pen"></i> Edit / Profile
                                                 </button>
-                                            </form>
+                                                <form method="POST">
+                                                    <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
+                                                    <input type="hidden" name="user_id" value="<?= (int)$u['id'] ?>">
+                                                    <input type="hidden" name="account_status" value="<?= $user_status === 'active' ? 'suspended' : 'active' ?>">
+                                                    <button type="submit" name="set_user_status" class="account-status-button <?= $user_status === 'active' ? 'suspend' : 'reactivate' ?>" onclick="return confirm('<?= $user_status === 'active' ? 'Suspend' : 'Reactivate' ?> this customer account?');">
+                                                        <i class="fa-solid <?= $user_status === 'active' ? 'fa-user-slash' : 'fa-user-check' ?>"></i>
+                                                        <?= $user_status === 'active' ? 'Suspend' : 'Reactivate' ?>
+                                                    </button>
+                                                </form>
+                                                <form method="POST" onsubmit="return confirm('Delete this customer account and its booking history? This cannot be undone.');">
+                                                    <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
+                                                    <input type="hidden" name="user_id" value="<?= (int)$u['id'] ?>">
+                                                    <button type="submit" name="delete_user" class="account-delete-button">
+                                                        <i class="fa-solid fa-trash-can"></i> Delete
+                                                    </button>
+                                                </form>
+                                            </div>
                                         <?php endif; ?>
                                     </td>
                                 </tr>
-                            <?php endwhile; ?>
+                            <?php endforeach; ?>
                         <?php else: ?>
-                            <tr><td colspan="6" style="text-align: center; color: #94a3b8; padding: 50px;">No registered users found.</td></tr>
+                            <tr><td colspan="8" style="text-align: center; color: #94a3b8; padding: 50px;">No registered users found.</td></tr>
                         <?php endif; ?>
                     </tbody>
                 </table>
             </div>
+            <p id="noUserMatches" style="display:none; margin:18px 0 0; color:#94a3b8; text-align:center;">No accounts match your search and filters.</p>
+        </div>
+
+        <div id="editCustomerModal" class="account-modal" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="editCustomerTitle">
+            <form method="POST" class="account-modal-card">
+                <div class="account-modal-header">
+                    <div>
+                        <span class="account-modal-kicker">CUSTOMER PROFILE</span>
+                        <h2 id="editCustomerTitle">Edit Account</h2>
+                    </div>
+                    <button type="button" class="account-modal-close" onclick="closeCustomerModal()" aria-label="Close edit customer dialog">&times;</button>
+                </div>
+                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
+                <input type="hidden" name="user_id" id="edit_customer_id">
+                <div class="account-form-grid">
+                    <label>Full name<input type="text" name="name" id="edit_customer_name" maxlength="100" required></label>
+                    <label>Email address<input type="email" name="email" id="edit_customer_email" maxlength="100" required></label>
+                    <label>Phone<input type="text" name="phone" id="edit_customer_phone" maxlength="20"></label>
+                    <label>Role
+                        <select name="role" id="edit_customer_role">
+                            <option value="member">Member</option>
+                            <option value="admin">Admin</option>
+                        </select>
+                    </label>
+                    <label>Verification
+                        <select name="is_verified" id="edit_customer_verified">
+                            <option value="1">Verified</option>
+                            <option value="0">Unverified</option>
+                        </select>
+                    </label>
+                    <label>Account status
+                        <select name="account_status" id="edit_customer_status">
+                            <option value="active">Active</option>
+                            <option value="suspended">Suspended</option>
+                        </select>
+                    </label>
+                </div>
+                <div class="account-modal-actions">
+                    <button type="button" class="account-cancel-button" onclick="closeCustomerModal()">Cancel</button>
+                    <button type="submit" name="update_user" class="account-save-button"><i class="fa-solid fa-check"></i> Save Changes</button>
+                </div>
+            </form>
+        </div>
+
+        <div id="createCustomerModal" class="account-modal" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="createCustomerTitle">
+            <form method="POST" class="account-modal-card">
+                <div class="account-modal-header">
+                    <div>
+                        <span class="account-modal-kicker">NEW CUSTOMER</span>
+                        <h2 id="createCustomerTitle">Add User</h2>
+                    </div>
+                    <button type="button" class="account-modal-close" onclick="closeCreateCustomerModal()" aria-label="Close add user dialog">&times;</button>
+                </div>
+                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
+                <div class="account-form-grid">
+                    <label>Full name<input type="text" name="name" maxlength="100" required></label>
+                    <label>Email address<input type="email" name="email" maxlength="100" required></label>
+                    <label>Phone<input type="text" name="phone" maxlength="20"></label>
+                    <label>Role
+                        <select name="role">
+                            <option value="member">Member</option>
+                            <option value="admin">Admin</option>
+                        </select>
+                    </label>
+                    <label class="account-password-field">Temporary password<input type="password" name="password" minlength="8" autocomplete="new-password" required></label>
+                </div>
+                <div class="account-modal-actions">
+                    <button type="button" class="account-cancel-button" onclick="closeCreateCustomerModal()">Cancel</button>
+                    <button type="submit" name="create_user" class="account-save-button"><i class="fa-solid fa-user-plus"></i> Create Account</button>
+                </div>
+            </form>
         </div>
 
         <!-- TAB 4: USER REPORTS -->
@@ -1265,6 +2569,91 @@ $reports_list = $conn->query("
     if (initialTabButton) {
         switchTab(initialTab, initialTabButton);
     }
+
+    function toggleAdminSidebar() {
+        const isOpen = document.body.classList.toggle('admin-sidebar-open');
+        document.getElementById('adminMenuToggle').setAttribute('aria-expanded', String(isOpen));
+    }
+
+    function closeAdminSidebar() {
+        document.body.classList.remove('admin-sidebar-open');
+        document.getElementById('adminMenuToggle').setAttribute('aria-expanded', 'false');
+    }
+
+    function openCustomerModal(user) {
+        document.getElementById('edit_customer_id').value = user.id;
+        document.getElementById('edit_customer_name').value = user.name || '';
+        document.getElementById('edit_customer_email').value = user.email || '';
+        document.getElementById('edit_customer_phone').value = user.phone || '';
+        document.getElementById('edit_customer_role').value = user.role || 'member';
+        document.getElementById('edit_customer_verified').value = String(user.is_verified);
+        document.getElementById('edit_customer_status').value = user.account_status || 'active';
+        document.getElementById('editCustomerModal').style.display = 'flex';
+        document.getElementById('edit_customer_name').focus();
+    }
+
+    function closeCustomerModal() {
+        document.getElementById('editCustomerModal').style.display = 'none';
+    }
+
+    function openCreateCustomerModal() {
+        document.getElementById('createCustomerModal').style.display = 'flex';
+        document.querySelector('#createCustomerModal input[name="name"]').focus();
+    }
+
+    function closeCreateCustomerModal() {
+        document.getElementById('createCustomerModal').style.display = 'none';
+    }
+
+    document.querySelectorAll('.account-edit-button').forEach((button) => {
+        button.addEventListener('click', () => openCustomerModal(JSON.parse(button.dataset.user)));
+    });
+
+    document.getElementById('editCustomerModal').addEventListener('click', (event) => {
+        if (event.target.id === 'editCustomerModal') {
+            closeCustomerModal();
+        }
+    });
+    document.getElementById('createCustomerModal').addEventListener('click', (event) => {
+        if (event.target.id === 'createCustomerModal') {
+            closeCreateCustomerModal();
+        }
+    });
+
+    document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') {
+            closeCustomerModal();
+            closeCreateCustomerModal();
+            closeAdminSidebar();
+        }
+    });
+
+    let activeUserFilter = 'all';
+    const usersSearch = document.getElementById('usersSearch');
+    function filterUsersTable() {
+        const query = usersSearch.value.trim().toLowerCase();
+        const rows = document.querySelectorAll('#usersTable tbody tr[data-user-search]');
+        let visibleCount = 0;
+        rows.forEach((row) => {
+            const matchesQuery = row.dataset.userSearch.includes(query);
+            const matchesFilter = activeUserFilter === 'all'
+                || (activeUserFilter === 'admin' && row.dataset.userRole === 'admin')
+                || row.dataset.userStatus === activeUserFilter;
+            row.style.display = matchesQuery && matchesFilter ? '' : 'none';
+            if (matchesQuery && matchesFilter) visibleCount++;
+        });
+        document.getElementById('noUserMatches').style.display = rows.length > 0 && visibleCount === 0 ? 'block' : 'none';
+    }
+
+    usersSearch.addEventListener('input', filterUsersTable);
+    document.querySelectorAll('.user-filter-pill').forEach((button) => {
+        button.addEventListener('click', () => {
+            activeUserFilter = button.dataset.userFilter;
+            document.querySelectorAll('.user-filter-pill').forEach((pill) => pill.classList.remove('active'));
+            button.classList.add('active');
+            filterUsersTable();
+        });
+    });
 
     function openEditModal(movie) {
         document.getElementById('edit_id').value = movie.id;

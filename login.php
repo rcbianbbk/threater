@@ -2,14 +2,18 @@
 session_start();
 include 'db.php';
 
-$error = '';
+$error_messages = [
+    'account_suspended' => 'This account has been suspended. Contact the theater administrator for assistance.',
+    'account_unavailable' => 'This account is no longer available. Please contact the theater administrator.',
+];
+$error = $error_messages[$_GET['error'] ?? ''] ?? '';
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $email = trim($_POST['email']);
-    $password = $_POST['password'];
+    $email = trim($_POST['email'] ?? '');
+    $password = $_POST['password'] ?? '';
 
     if (!empty($email) && !empty($password)) {
         // Look up the user in the users table.
-        $stmt = $conn->prepare("SELECT id, name, password FROM users WHERE email = ?");
+        $stmt = $conn->prepare("SELECT id, name, password, account_status FROM users WHERE email = ?");
         $stmt->bind_param("s", $email);
         $stmt->execute();
         $result = $stmt->get_result();
@@ -18,12 +22,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $user = $result->fetch_assoc();
             // Support both hashed and legacy plain-text passwords.
             if (password_verify($password, $user['password']) || $password === $user['password']) {
-                $_SESSION['user_id'] = $user['id'];
-                $_SESSION['user_name'] = $user['name'];
-                header("Location: index.php");
-                exit();
+                if (strtolower(trim((string)$user['account_status'])) !== 'active') {
+                    $error = 'This account has been suspended. Contact the theater administrator for assistance.';
+                } else {
+                    $_SESSION['user_id'] = $user['id'];
+                    $_SESSION['user_name'] = $user['name'];
+                    header("Location: index.php");
+                    exit();
+                }
             } else {
-                $error = "ግलत पासवर्ड! कृपया फेري प्रयास गर्नुहोस्।";
+                $error = "Incorrect password. Please try again.";
             }
         } else {
             $error = "No account was found for this email address.";
@@ -39,7 +47,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <script>
+        (function () {
+            var preference = 'system';
+            try {
+                var stored = localStorage.getItem('theater-theme');
+                if (['system', 'light', 'dark'].indexOf(stored) !== -1) preference = stored;
+            } catch (error) {
+                preference = 'system';
+            }
+            var dark = preference === 'dark'
+                || (preference === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+            document.documentElement.dataset.themePreference = preference;
+            document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+        })();
+    </script>
+    <script defer src="assets/js/theme-switcher.js"></script>
     <title>Client Login - Theater App</title>
+    <link rel="stylesheet" href="assets/css/main.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
@@ -62,13 +87,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <body>
 
     <div class="login-card">
+        <label class="sr-only" for="loginThemeSelect">Color theme</label>
+        <select id="loginThemeSelect" class="theme-selector" data-theme-select aria-label="Color theme" style="position:absolute; top:12px; right:12px;">
+            <option value="system">System</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+        </select>
         <div class="icon-box">
             <i class="fa-solid fa-user"></i>
         </div>
         <h2>CLIENT LOGIN</h2>
 
         <?php if (!empty($error)): ?>
-            <div class="error-msg"><i class="fa-solid fa-circle-exclamation"></i> <?= $error ?></div>
+            <div class="error-msg"><i class="fa-solid fa-circle-exclamation"></i> <?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?></div>
         <?php endif; ?>
 
         <form action="login.php" method="POST">

@@ -1,35 +1,74 @@
 <?php
 $page_title = "Home - Now Showing";
 include 'db.php';
+date_default_timezone_set('Asia/Kathmandu');
 
 // Start the session if it has not already been started.
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
+theaterRequireActiveUser($conn);
 include 'includes/header.php';
 
-// Include current/upcoming status variants and future releases with stale status values.
-$explore_movies = $conn->query("SELECT * FROM movies
-    WHERE status IS NULL OR TRIM(status) = ''
-        OR LOWER(TRIM(status)) IN ('now_showing', 'now showing', 'now-showing', 'coming_soon', 'coming soon', 'coming-soon', 'upcoming', 'pre_order', 'pre-order')
-        OR release_date > CURDATE()
-    ORDER BY id DESC");
+date_default_timezone_set('Asia/Kathmandu');
+$theater_timezone = new DateTimeZone('Asia/Kathmandu');
+$theater_now = new DateTimeImmutable('now', $theater_timezone);
+$theater_today = $theater_now->format('Y-m-d');
+$coming_statuses = ['coming_soon', 'coming soon', 'coming-soon', 'upcoming', 'pre_order', 'pre-order'];
+$previous_statuses = ['past', 'previous', 'previous_movie', 'archived', 'expired'];
+$movie_sections = [
+    'coming_soon' => [],
+    'now_showing' => [],
+    'previous' => [],
+];
 
-// Feature the next upcoming release when one exists; otherwise use the highest-rated movie.
-$featured_res = $conn->query("SELECT * FROM movies
-    WHERE LOWER(TRIM(COALESCE(status, ''))) IN ('coming_soon', 'coming soon', 'coming-soon', 'upcoming', 'pre_order', 'pre-order')
-        OR release_date > CURDATE()
-    ORDER BY (release_date IS NULL), release_date ASC, rating DESC, id DESC
-    LIMIT 1");
-if (!$featured_res || $featured_res->num_rows === 0) {
-    $featured_res = $conn->query("SELECT * FROM movies ORDER BY rating DESC, id DESC LIMIT 1");
+$all_movies_result = $conn->query("SELECT * FROM movies ORDER BY id DESC");
+if ($all_movies_result) {
+    while ($movie = $all_movies_result->fetch_assoc()) {
+        $status = strtolower(trim((string)($movie['status'] ?? '')));
+        $release_date = trim((string)($movie['release_date'] ?? ''));
+        $today_showtimes_passed = false;
+
+        if ($release_date < $theater_today && $release_date !== '') {
+            $movie['_display_group'] = 'previous';
+        } elseif (in_array($status, $previous_statuses, true)) {
+            $movie['_display_group'] = 'previous';
+        } elseif (in_array($status, $coming_statuses, true) || $release_date > $theater_today) {
+            $movie['_display_group'] = 'coming_soon';
+        } else {
+            $showtimes = array_values(array_filter(array_map('trim', explode(',', (string)($movie['show_times'] ?? '')))));
+            if ($showtimes) {
+                $today_showtimes_passed = true;
+                foreach ($showtimes as $showtime) {
+                    $passed = theaterShowtimeHasPassed($showtime, $theater_now);
+                    if ($passed === null || !$passed) {
+                        $today_showtimes_passed = false;
+                        break;
+                    }
+                }
+            }
+            $movie['_display_group'] = $today_showtimes_passed ? 'previous' : 'now_showing';
+        }
+
+        $movie['_today_showtimes_passed'] = $today_showtimes_passed;
+        $movie_sections[$movie['_display_group']][] = $movie;
+    }
 }
-$featured_movie = ($featured_res && $featured_res->num_rows > 0) ? $featured_res->fetch_assoc() : null;
+
+$featured_movie = $movie_sections['coming_soon'][0]
+    ?? $movie_sections['now_showing'][0]
+    ?? $movie_sections['previous'][0]
+    ?? null;
 $featured_status = strtolower(trim((string)($featured_movie['status'] ?? '')));
-$featured_is_coming_soon = in_array($featured_status, ['coming_soon', 'coming soon', 'coming-soon', 'upcoming', 'pre_order', 'pre-order'], true)
-    || (!empty($featured_movie['release_date']) && $featured_movie['release_date'] > date('Y-m-d'));
+$featured_is_coming_soon = $featured_movie && $featured_movie['_display_group'] === 'coming_soon';
+$featured_is_previous = $featured_movie && $featured_movie['_display_group'] === 'previous';
+$featured_is_today_expired = $featured_movie && !empty($featured_movie['_today_showtimes_passed']);
+$featured_trailer_url = trim((string)($featured_movie['trailer_url'] ?? ''));
+if ($featured_trailer_url === '' && $featured_movie) {
+    $featured_trailer_url = 'https://www.youtube.com/results?search_query=' . rawurlencode($featured_movie['title'] . ' official trailer');
+}
 $featured_release_label = '';
-if ($featured_is_coming_soon && !empty($featured_movie['release_date'])) {
+if (!empty($featured_movie['release_date'])) {
     $featured_release_timestamp = strtotime($featured_movie['release_date']);
     if ($featured_release_timestamp !== false) {
         $featured_release_label = date('M j, Y', $featured_release_timestamp);
@@ -74,10 +113,13 @@ if ($featured_movie) {
             
             <div class="hero-badges" style="position: absolute; top: 25px; left: 30px; display: flex; gap: 10px;">
                 <span class="<?= $featured_is_coming_soon ? 'hero-preorder-badge' : '' ?>" style="background: rgba(229,9,20,0.9); color: #fff; backdrop-filter: blur(8px); padding: 6px 14px; font-size: 12px; border-radius: 20px; font-weight: 600;">
-                    <i class="fa-solid <?= $featured_is_coming_soon ? 'fa-calendar-check' : 'fa-fire' ?>" style="color: #ffd700; margin-right: 4px;"></i> <?= $featured_is_coming_soon ? 'PRE-ORDER OPEN' : 'FEATURED PREMIERE' ?>
+                    <i class="fa-solid <?= $featured_is_coming_soon ? 'fa-calendar-check' : ($featured_is_previous ? 'fa-clock-rotate-left' : 'fa-fire') ?>" style="color: #ffd700; margin-right: 4px;"></i>
+                    <?= $featured_is_coming_soon ? 'PRE-ORDER OPEN' : ($featured_is_today_expired ? "TODAY'S SHOWS ENDED" : ($featured_is_previous ? 'PREVIOUS MOVIE' : 'FEATURED PREMIERE')) ?>
                 </span>
                 <?php if ($featured_is_coming_soon): ?>
                     <span class="hero-release-badge"><i class="fa-regular fa-calendar"></i> <?= $featured_release_label ? 'Releases ' . htmlspecialchars($featured_release_label) : 'Coming Soon' ?></span>
+                <?php elseif ($featured_is_previous && $featured_release_label): ?>
+                    <span class="hero-release-badge"><i class="fa-regular fa-calendar"></i> Released <?= htmlspecialchars($featured_release_label) ?></span>
                 <?php endif; ?>
                 <span style="background: rgba(0,0,0,0.7); color: #ffd700; border: 1px solid rgba(255,215,0,0.3); padding: 6px 12px; font-size: 13px; border-radius: 20px; font-weight: 600;">
                     <i class="fa-solid fa-star"></i> <?= number_format((float)($featured_movie['rating'] ?: 4.8), 1) ?> / 10
@@ -96,17 +138,21 @@ if ($featured_movie) {
                 </p>
                 <?php if ($featured_is_coming_soon): ?>
                     <p class="hero-preorder-note">Pre-order tickets<?= $featured_release_label ? ' · Releases ' . htmlspecialchars($featured_release_label) : '' ?></p>
+                <?php elseif ($featured_is_previous): ?>
+                    <p class="hero-preorder-note"><?= $featured_is_today_expired ? "Today's scheduled showtimes have ended. Check back tomorrow." : 'This movie has moved to the archive and is not bookable.' ?></p>
                 <?php endif; ?>
                 
                 <div class="hero-ctas" style="display: flex; flex-wrap: wrap; gap: 14px; align-items: center;">
-                    <a href="book.php?movie_id=<?= (int)$featured_movie['id'] ?>" onclick="handleBooking(event, this.href)" class="btn btn-accent btn-lg" style="background: #e50914; color: #fff; border: none; padding: 12px 24px; border-radius: 8px; font-weight: 600; text-decoration: none;">
-                        <i class="fa-solid fa-ticket"></i> <?= $featured_is_coming_soon ? 'Pre-Order Tickets' : 'Book Tickets Now' ?> (Rs. <?= number_format((float)$featured_movie['price'], 2) ?>)
-                    </a>
-                    <?php if(!empty($featured_movie['trailer_url'])): ?>
-                        <button type="button" data-trailer-title="<?= htmlspecialchars($featured_movie['title'], ENT_QUOTES, 'UTF-8') ?>" data-trailer-url="<?= htmlspecialchars($featured_movie['trailer_url'], ENT_QUOTES, 'UTF-8') ?>" class="btn btn-outline btn-lg" style="backdrop-filter: blur(10px); background: rgba(255,255,255,0.08); color: #fff; border: 1px solid rgba(255,255,255,0.2); padding: 12px 24px; border-radius: 8px; cursor: pointer;">
-                            <i class="fa-solid fa-play" style="color: #e50914;"></i> Watch Trailer
-                        </button>
+                    <?php if (!$featured_is_previous): ?>
+                        <a href="book.php?movie_id=<?= (int)$featured_movie['id'] ?>" onclick="handleBooking(event, this.href)" class="btn btn-accent btn-lg" style="background: #e50914; color: #fff; border: none; padding: 12px 24px; border-radius: 8px; font-weight: 600; text-decoration: none;">
+                            <i class="fa-solid fa-ticket"></i> <?= $featured_is_coming_soon ? 'Pre-Order Tickets' : 'Book Tickets Now' ?> (Rs. <?= number_format((float)$featured_movie['price'], 2) ?>)
+                        </a>
+                    <?php else: ?>
+                        <span class="movie-expired-label"><i class="fa-solid fa-ban"></i> Booking unavailable</span>
                     <?php endif; ?>
+                    <button type="button" data-trailer-title="<?= htmlspecialchars($featured_movie['title'], ENT_QUOTES, 'UTF-8') ?>" data-trailer-url="<?= htmlspecialchars($featured_trailer_url, ENT_QUOTES, 'UTF-8') ?>" class="btn btn-outline btn-lg" style="backdrop-filter: blur(10px); background: rgba(255,255,255,0.08); color: #fff; border: 1px solid rgba(255,255,255,0.2); padding: 12px 24px; border-radius: 8px; cursor: pointer;">
+                        <i class="fa-solid fa-play" style="color: #e50914;"></i> Watch Trailer
+                    </button>
                 </div>
             </div>
         </div>
@@ -138,80 +184,115 @@ if ($featured_movie) {
         </div>
     </section>
 
-    <!-- Now Showing and Coming Soon Movie Grid -->
+    <!-- Now Showing, Coming Soon, and Previous Movies -->
     <section class="container movie-grid-section" style="margin-bottom: 60px;">
-        <div id="moviesGrid" class="movie-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 28px;">
-            <?php if ($explore_movies && $explore_movies->num_rows > 0): ?>
-                <?php while($m = $explore_movies->fetch_assoc()):
-                    $poster = 'assets/images/movie-poster-placeholder.svg';
-                    foreach (['poster_url', 'poster_image'] as $poster_column) {
-                        if (isset($m[$poster_column]) && trim((string)$m[$poster_column]) !== '') {
-                            $poster = trim((string)$m[$poster_column]);
-                            break;
-                        }
-                    }
-                    $rating = !empty($m['rating']) ? (float)$m['rating'] : 4.5;
-                    $primary_genre = trim(explode('/', str_replace(',', '/', (string)$m['genre']))[0]);
-                    $movie_status = strtolower(trim((string)($m['status'] ?? '')));
-                    $is_coming_soon = in_array($movie_status, ['coming_soon', 'coming soon', 'coming-soon', 'upcoming', 'pre_order', 'pre-order'], true)
-                        || (!empty($m['release_date']) && $m['release_date'] > date('Y-m-d'));
-                    $release_label = '';
-                    if ($is_coming_soon && !empty($m['release_date'])) {
-                        $release_timestamp = strtotime($m['release_date']);
-                        if ($release_timestamp !== false) {
-                            $release_label = date('M j, Y', $release_timestamp);
-                        }
-                    }
-                ?>
-                    <div class="movie-card" data-title="<?= htmlspecialchars(strtolower((string)$m['title']), ENT_QUOTES, 'UTF-8') ?>" data-genre="<?= htmlspecialchars(strtolower((string)$m['genre']), ENT_QUOTES, 'UTF-8') ?>" style="background: #141414; border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column;">
-                        <div class="movie-poster-wrap" style="position: relative; height: 360px; overflow: hidden;">
-                            <img class="movie-poster-image" src="<?= htmlspecialchars($poster, ENT_QUOTES, 'UTF-8') ?>" alt="<?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>" style="width: 100%; height: 100%; object-fit: cover;" onerror="this.onerror=null;this.src='assets/images/movie-poster-placeholder.svg'">
-                            
-                            <div style="position: absolute; top: 12px; left: 12px; right: 12px; display: flex; justify-content: space-between; align-items: center;">
-                                <span class="movie-status-badge <?= $is_coming_soon ? 'coming-soon' : '' ?>" style="background: <?= $is_coming_soon ? 'rgba(245,158,11,0.95)' : 'rgba(229,9,20,0.9)' ?>; color: #fff; padding: 4px 10px; font-size: 10px; font-weight: bold; border-radius: 4px;"><?= $is_coming_soon ? 'COMING SOON' : 'NOW SHOWING' ?></span>
-                                <span style="background: rgba(0,0,0,0.8); color: #ffd700; padding: 4px 8px; font-size: 11px; font-weight: bold; border-radius: 4px;"><i class="fa-solid fa-star"></i> <?= number_format($rating, 1) ?></span>
-                            </div>
-                            <?php if ($is_coming_soon): ?>
-                                <div class="movie-preorder-ribbon">
-                                    <strong>PRE-ORDER</strong>
-                                    <span><?= $release_label ? 'Releases ' . htmlspecialchars($release_label) : 'Coming Soon' ?></span>
-                                </div>
-                            <?php endif; ?>
+        <div id="moviesGrid" style="display:flex; flex-direction:column; gap:28px;">
+            <?php
+            $display_sections = [
+                ['key' => 'coming_soon', 'title' => 'Coming Soon', 'subtitle' => 'Reserve seats for upcoming releases.', 'movies' => $movie_sections['coming_soon']],
+                ['key' => 'now_showing', 'title' => 'Now Showing', 'subtitle' => 'Choose a movie and a remaining showtime.', 'movies' => $movie_sections['now_showing']],
+                ['key' => 'previous', 'title' => 'Previous Movies', 'subtitle' => 'Archived releases and screenings whose showtimes have ended today.', 'movies' => $movie_sections['previous']],
+            ];
+            $has_display_movies = false;
+            foreach ($display_sections as $display_section):
+                if (!$display_section['movies']) {
+                    continue;
+                }
+                $has_display_movies = true;
+            ?>
+                <section class="movie-group" data-movie-group="<?= htmlspecialchars($display_section['key'], ENT_QUOTES, 'UTF-8') ?>">
+                    <div class="movie-group-heading">
+                        <div>
+                            <h2><?= htmlspecialchars($display_section['title'], ENT_QUOTES, 'UTF-8') ?></h2>
+                            <p><?= htmlspecialchars($display_section['subtitle'], ENT_QUOTES, 'UTF-8') ?></p>
                         </div>
-
-                        <div style="padding: 16px; display: flex; flex-direction: column; flex: 1; justify-content: space-between;">
-                            <div>
-                                <h3 style="font-size: 18px; color: #fff; margin-bottom: 6px; font-weight: 700;"><?= htmlspecialchars($m['title']) ?></h3>
-                                <div style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: #aaa; margin-bottom: 10px;">
-                                    <span style="color: #ffd700;"><?= htmlspecialchars($primary_genre) ?></span>
-                                    <span>•</span>
-                                    <span><i class="fa-regular fa-clock"></i> <?= (int)$m['duration'] ?>m</span>
-                                </div>
-                            </div>
-
-                            <div class="movie-price-actions" style="display: flex; justify-content: space-between; align-items: center; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 12px;">
-                                <div style="color: #fff; font-size: 15px; font-weight: 700;">
-                                    <small style="color: #e50914; font-size: 11px;">Rs.</small> <?= number_format((float)$m['price'], 2) ?>
-                                </div>
-                                
-                                <div style="display: flex; gap: 6px;">
-                                    <?php if(!empty($m['trailer_url'])): ?>
-                                        <button type="button" data-trailer-title="<?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>" data-trailer-url="<?= htmlspecialchars($m['trailer_url'], ENT_QUOTES, 'UTF-8') ?>" style="background: #1f1f1f; border: 1px solid rgba(255,255,255,0.2); color: #fff; padding: 6px 10px; border-radius: 6px; cursor: pointer;" title="Watch Trailer">
-                                            <i class="fa-solid fa-play" style="color: #e50914;"></i>
-                                        </button>
-                                    <?php endif; ?>
-                                    <a href="book.php?movie_id=<?= (int)$m['id'] ?>" onclick="handleBooking(event, this.href)" style="background: #e50914; color: #fff; padding: 6px 12px; border-radius: 6px; text-decoration: none; font-size: 12px; font-weight: 600;">
-                                        <i class="fa-solid fa-ticket"></i> <?= $is_coming_soon ? 'Pre-Order' : 'Book' ?>
-                                    </a>
-                                </div>
-                            </div>
-                        </div>
+                        <span><?= count($display_section['movies']) ?> titles</span>
                     </div>
-                <?php endwhile; ?>
-            <?php else: ?>
-                <div style="grid-column: 1/-1; text-align: center; padding: 60px 20px; background: #141414; border-radius: 12px;">
-                    <i class="fa-solid fa-film" style="font-size: 40px; color: #555; margin-bottom: 12px;"></i>
-                    <h3 style="color: #fff;">No Movies Available</h3>
+                    <div class="movie-group-grid">
+                        <?php foreach ($display_section['movies'] as $m):
+                            $is_coming_soon = $display_section['key'] === 'coming_soon';
+                            $is_previous = $display_section['key'] === 'previous';
+                            $is_today_expired = !empty($m['_today_showtimes_passed']);
+                            $poster = 'assets/images/movie-poster-placeholder.svg';
+                            foreach (['poster_url', 'poster_image'] as $poster_column) {
+                                if (isset($m[$poster_column]) && trim((string)$m[$poster_column]) !== '') {
+                                    $poster = trim((string)$m[$poster_column]);
+                                    break;
+                                }
+                            }
+                            $rating = !empty($m['rating']) ? (float)$m['rating'] : 4.5;
+                            $primary_genre = trim(explode('/', str_replace(',', '/', (string)$m['genre']))[0]);
+                            $release_label = '';
+                            if (!empty($m['release_date'])) {
+                                $release_timestamp = strtotime($m['release_date']);
+                                if ($release_timestamp !== false) {
+                                    $release_label = date('M j, Y', $release_timestamp);
+                                }
+                            }
+                            $trailer_url = trim((string)($m['trailer_url'] ?? ''));
+                            if ($trailer_url === '') {
+                                $trailer_url = 'https://www.youtube.com/results?search_query=' . rawurlencode($m['title'] . ' official trailer');
+                            }
+                        ?>
+                            <div class="movie-card" data-title="<?= htmlspecialchars(strtolower((string)$m['title']), ENT_QUOTES, 'UTF-8') ?>" data-genre="<?= htmlspecialchars(strtolower((string)$m['genre']), ENT_QUOTES, 'UTF-8') ?>" style="background:#141414; border:1px solid rgba(255,255,255,0.1); border-radius:12px; overflow:hidden; display:flex; flex-direction:column;">
+                                <div class="movie-poster-wrap" style="position:relative; height:360px; overflow:hidden;">
+                                    <img class="movie-poster-image" src="<?= htmlspecialchars($poster, ENT_QUOTES, 'UTF-8') ?>" alt="<?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>" style="width:100%; height:100%; object-fit:cover;" onerror="this.onerror=null;this.src='assets/images/movie-poster-placeholder.svg'">
+                                    <div style="position:absolute; top:12px; left:12px; right:12px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                                        <span class="movie-status-badge <?= $is_coming_soon || $is_previous ? 'coming-soon' : '' ?>" style="background:<?= $is_previous ? 'rgba(100,116,139,0.95)' : ($is_coming_soon ? 'rgba(245,158,11,0.95)' : 'rgba(229,9,20,0.9)') ?>; color:#fff; padding:4px 10px; font-size:10px; font-weight:bold; border-radius:4px;">
+                                            <?= $is_previous ? ($is_today_expired ? "TODAY'S SHOWS ENDED" : 'PREVIOUS MOVIE') : ($is_coming_soon ? 'COMING SOON' : 'NOW SHOWING') ?>
+                                        </span>
+                                        <span style="background:rgba(0,0,0,0.8); color:#ffd700; padding:4px 8px; font-size:11px; font-weight:bold; border-radius:4px;"><i class="fa-solid fa-star"></i> <?= number_format($rating, 1) ?></span>
+                                    </div>
+                                    <?php if ($is_coming_soon): ?>
+                                        <div class="movie-preorder-ribbon">
+                                            <strong>PRE-ORDER</strong>
+                                            <span><?= $release_label ? 'Releases ' . htmlspecialchars($release_label, ENT_QUOTES, 'UTF-8') : 'Coming Soon' ?></span>
+                                        </div>
+                                    <?php elseif ($is_previous): ?>
+                                        <div class="movie-preorder-ribbon previous-ribbon">
+                                            <strong><?= $is_today_expired ? "TODAY'S SHOWS ENDED" : 'ARCHIVED' ?></strong>
+                                            <span><?= $release_label ? 'Released ' . htmlspecialchars($release_label, ENT_QUOTES, 'UTF-8') : 'Not bookable' ?></span>
+                                        </div>
+                                    <?php endif; ?>
+                                </div>
+
+                                <div style="padding:16px; display:flex; flex-direction:column; flex:1; justify-content:space-between;">
+                                    <div>
+                                        <h3 style="font-size:18px; color:#fff; margin-bottom:6px; font-weight:700;"><?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?></h3>
+                                        <div style="display:flex; align-items:center; gap:8px; font-size:12px; color:#aaa; margin-bottom:10px;">
+                                            <span style="color:#ffd700;"><?= htmlspecialchars($primary_genre, ENT_QUOTES, 'UTF-8') ?></span>
+                                            <span>•</span>
+                                            <span><i class="fa-regular fa-clock"></i> <?= (int)$m['duration'] ?>m</span>
+                                        </div>
+                                    </div>
+
+                                    <div class="movie-price-actions" style="display:flex; justify-content:space-between; align-items:center; border-top:1px solid rgba(255,255,255,0.08); padding-top:12px;">
+                                        <div style="color:#fff; font-size:15px; font-weight:700;">
+                                            <small style="color:#e50914; font-size:11px;">Rs.</small> <?= number_format((float)$m['price'], 2) ?>
+                                        </div>
+                                        <div style="display:flex; gap:6px;">
+                                            <button type="button" data-trailer-title="<?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>" data-trailer-url="<?= htmlspecialchars($trailer_url, ENT_QUOTES, 'UTF-8') ?>" style="background:#1f1f1f; border:1px solid rgba(255,255,255,0.2); color:#fff; padding:6px 10px; border-radius:6px; cursor:pointer;" title="Watch Trailer" aria-label="Watch trailer for <?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>">
+                                                <i class="fa-solid fa-play" style="color:#e50914;"></i>
+                                            </button>
+                                            <?php if (!$is_previous): ?>
+                                                <a href="book.php?movie_id=<?= (int)$m['id'] ?>" onclick="handleBooking(event, this.href)" style="background:#e50914; color:#fff; padding:6px 12px; border-radius:6px; text-decoration:none; font-size:12px; font-weight:600;">
+                                                    <i class="fa-solid fa-ticket"></i> <?= $is_coming_soon ? 'Pre-Order' : 'Book' ?>
+                                                </a>
+                                            <?php else: ?>
+                                                <span class="movie-expired-label" aria-disabled="true">Not bookable</span>
+                                            <?php endif; ?>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        <?php endforeach; ?>
+                    </div>
+                </section>
+            <?php endforeach; ?>
+            <?php if (!$has_display_movies): ?>
+                <div style="text-align:center; padding:60px 20px; background:#141414; border-radius:12px;">
+                    <i class="fa-solid fa-film" style="font-size:40px; color:#555; margin-bottom:12px;"></i>
+                    <h3 style="color:#fff;">No Movies Available</h3>
                 </div>
             <?php endif; ?>
         </div>
@@ -222,14 +303,18 @@ if ($featured_movie) {
 </main>
 
 <!-- Trailer Modal Popup -->
-<div id="trailerModal" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 99999; align-items: center; justify-content: center; backdrop-filter: blur(8px);">
-    <div style="position: relative; width: 90%; max-width: 800px; background: #141414; border: 1px solid rgba(229,9,20,0.4); border-radius: 12px; overflow: hidden;">
+<div id="trailerModal" style="display: none; position: fixed; inset: 0; width: 100%; height: 100%; padding: 16px; box-sizing: border-box; overflow-y: auto; background: rgba(0,0,0,0.85); z-index: 99999; align-items: center; justify-content: center; backdrop-filter: blur(8px);">
+    <div style="position: relative; width: 100%; max-width: 800px; max-height: 90vh; background: #141414; border: 1px solid rgba(229,9,20,0.4); border-radius: 12px; overflow-y: auto;">
         <div style="padding: 14px 20px; background: #1f1f1f; display: flex; justify-content: space-between; align-items: center;">
             <h3 id="trailerTitle" style="color: #fff; font-size: 16px; margin: 0;">Movie Trailer</h3>
-            <button onclick="closeTrailer()" style="background: transparent; border: none; color: #fff; font-size: 20px; cursor: pointer;"><i class="fa-solid fa-xmark"></i></button>
+            <button type="button" onclick="closeTrailer()" aria-label="Close trailer" style="background: transparent; border: none; color: #fff; font-size: 20px; cursor: pointer;"><i class="fa-solid fa-xmark"></i></button>
         </div>
         <div style="position: relative; padding-bottom: 56.25%; height: 0; overflow: hidden;">
-            <iframe id="trailerIframe" src="" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0;" allowfullscreen></iframe>
+            <iframe id="trailerIframe" src="" title="Movie trailer" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0;" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>
+        </div>
+        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; padding:12px 16px; color:#aaa; font-size:13px;">
+            <span id="trailerFallbackMessage">If playback is unavailable, watch the trailer on YouTube.</span>
+            <a id="watchOnYouTubeLink" href="https://www.youtube.com" target="_blank" rel="noopener noreferrer" style="color:#ffd700; font-weight:700;">Watch on YouTube</a>
         </div>
     </div>
 </div>
@@ -397,6 +482,12 @@ function filterMovies() {
         }
     });
 
+    document.querySelectorAll('#moviesGrid .movie-group').forEach(section => {
+        const hasVisibleCards = Array.from(section.querySelectorAll('.movie-card'))
+            .some(card => card.style.display !== 'none');
+        section.style.display = hasVisibleCards ? '' : 'none';
+    });
+
     let noMatch = document.getElementById('noSearchMatches');
     if (visibleCount === 0 && cards.length > 0) {
         noMatch.style.display = 'block';
@@ -409,38 +500,43 @@ function openTrailer(title, url) {
     let modal = document.getElementById('trailerModal');
     let iframe = document.getElementById('trailerIframe');
     let titleEl = document.getElementById('trailerTitle');
-    
-    let parsedUrl;
+    let fallbackLink = document.getElementById('watchOnYouTubeLink');
+    let fallbackMessage = document.getElementById('trailerFallbackMessage');
+    const searchUrl = 'https://www.youtube.com/results?search_query=' + encodeURIComponent(title + ' official trailer');
+    let parsedUrl = null;
+
     try {
         parsedUrl = new URL(url, window.location.href);
     } catch (error) {
-        console.error('Invalid trailer URL:', error);
-        return;
+        parsedUrl = new URL(searchUrl);
     }
 
-    if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
-        console.error('Trailer URL must use HTTP or HTTPS.');
-        return;
-    }
-
-    let embedUrl = parsedUrl.href;
-    const youtubeHosts = ['youtube.com', 'www.youtube.com', 'm.youtube.com'];
+    const youtubeHosts = ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be', 'youtube-nocookie.com', 'www.youtube-nocookie.com'];
+    const isYouTubeUrl = ['http:', 'https:'].includes(parsedUrl.protocol) && youtubeHosts.includes(parsedUrl.hostname.toLowerCase());
     let videoId = '';
-    if (parsedUrl.hostname === 'youtu.be') {
+    if (isYouTubeUrl && parsedUrl.hostname.toLowerCase() === 'youtu.be') {
         videoId = parsedUrl.pathname.split('/').filter(Boolean)[0] || '';
-    } else if (youtubeHosts.includes(parsedUrl.hostname)) {
+    } else if (isYouTubeUrl) {
         if (parsedUrl.pathname === '/watch') {
             videoId = parsedUrl.searchParams.get('v') || '';
         } else {
-            videoId = parsedUrl.pathname.match(/^\/(?:embed|shorts)\/([^/?]+)/)?.[1] || '';
+            videoId = parsedUrl.pathname.match(/^\/(?:embed|shorts|live)\/([^/?]+)/)?.[1] || '';
         }
     }
+
+    videoId = /^[A-Za-z0-9_-]{11}$/.test(videoId) ? videoId : '';
+    titleEl.innerText = title + ' - Official Trailer';
+
     if (videoId) {
-        embedUrl = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}`;
+        iframe.src = `https://www.youtube.com/embed/${videoId}?autoplay=1&rel=0`;
+        fallbackLink.href = `https://www.youtube.com/watch?v=${videoId}`;
+        fallbackMessage.textContent = 'If playback is unavailable, watch the trailer on YouTube.';
+    } else {
+        iframe.src = '';
+        fallbackLink.href = isYouTubeUrl ? parsedUrl.href : searchUrl;
+        fallbackMessage.textContent = 'No direct video is available to embed yet. Find available trailers on YouTube.';
     }
 
-    titleEl.innerText = title + ' - Official Trailer';
-    iframe.src = embedUrl;
     modal.style.display = 'flex';
 }
 
