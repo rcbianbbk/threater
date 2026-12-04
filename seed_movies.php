@@ -1,54 +1,296 @@
 <?php
-include 'db.php';
+include __DIR__ . '/db.php';
 
-// Disable time limit for heavy script execution
-set_time_limit(300);
+$default_show_times = '11:00 AM, 02:30 PM, 06:00 PM, 09:00 PM';
+// Leave trailer URLs empty until an official video can be verified; updates preserve existing trailer links.
+$movies = [
+    [
+        'title' => 'Ramayana',
+        'genre' => 'Epic / Fantasy / Drama',
+        'language' => 'Hindi',
+        'duration' => 195,
+        'release_date' => '2026-11-05',
+        'description' => 'A sweeping mythological epic retelling the journey of Rama.',
+        'rating' => 8.7,
+        'price' => 450.00,
+        'poster_url' => 'https://images.unsplash.com/photo-1500530855697-b586d89ba3ee?w=600',
+        'trailer_url' => null,
+        'status' => 'now_showing',
+    ],
+    [
+        'title' => 'Batulo Jun',
+        'genre' => 'Romance / Family Drama',
+        'language' => 'Nepali',
+        'duration' => 154,
+        'release_date' => '2026-11-12',
+        'description' => 'A Nepali romance about family, connection, and belonging.',
+        'rating' => 7.8,
+        'price' => 350.00,
+        'poster_url' => 'https://images.unsplash.com/photo-1516589178581-6cd7833ae3b2?w=600',
+        'trailer_url' => null,
+        'status' => 'now_showing',
+    ],
+    [
+        'title' => 'Chhakka Panja 5',
+        'genre' => 'Comedy / Drama',
+        'language' => 'Nepali',
+        'duration' => 150,
+        'release_date' => '2024-10-03',
+        'description' => 'A Nepali comedy-drama bringing familiar characters into a new story.',
+        'rating' => 7.0,
+        'price' => 350.00,
+        'poster_url' => 'https://images.unsplash.com/photo-1524985069026-dd778a71c7b4?w=600',
+        'trailer_url' => null,
+        'status' => 'now_showing',
+    ],
+    [
+        'title' => '12 Gaun',
+        'genre' => 'Action / Drama',
+        'language' => 'Nepali',
+        'duration' => 145,
+        'release_date' => '2024-10-10',
+        'description' => 'An action drama rooted in village life and family ties.',
+        'rating' => 7.2,
+        'price' => 350.00,
+        'poster_url' => 'https://images.unsplash.com/photo-1500534623283-312aade485b7?w=600',
+        'trailer_url' => null,
+        'status' => 'now_showing',
+    ],
+    [
+        'title' => 'Purna Bahadur Ko Sarangi',
+        'genre' => 'Drama / Family',
+        'language' => 'Nepali',
+        'duration' => 138,
+        'release_date' => '2024-10-31',
+        'description' => 'A heartfelt family drama celebrating music and Nepali culture.',
+        'rating' => 8.5,
+        'price' => 350.00,
+        'poster_url' => 'https://images.unsplash.com/photo-1470252649378-9c29740c9fa8?w=600',
+        'trailer_url' => null,
+        'status' => 'now_showing',
+    ],
+    [
+        'title' => 'Pushpa 2',
+        'genre' => 'Action / Crime / Drama',
+        'language' => 'Hindi',
+        'duration' => 200,
+        'release_date' => '2024-12-05',
+        'description' => 'A high-stakes action drama about power, ambition, and a smuggling empire.',
+        'rating' => 7.8,
+        'price' => 400.00,
+        'poster_url' => 'https://images.unsplash.com/photo-1519608487953-e999c86e7455?w=600',
+        'trailer_url' => null,
+        'status' => 'now_showing',
+    ],
+    [
+        'title' => 'Singham Again',
+        'genre' => 'Action / Crime / Drama',
+        'language' => 'Hindi',
+        'duration' => 144,
+        'release_date' => '2024-11-01',
+        'description' => 'An action-packed police drama with a team of heroes facing a powerful adversary.',
+        'rating' => 6.5,
+        'price' => 400.00,
+        'poster_url' => 'https://images.unsplash.com/photo-1485846234645-a62644f84728?w=600',
+        'trailer_url' => null,
+        'status' => 'now_showing',
+    ],
+    [
+        'title' => 'Bhool Bhulaiyaa 3',
+        'genre' => 'Comedy / Horror',
+        'language' => 'Hindi',
+        'duration' => 158,
+        'release_date' => '2024-11-01',
+        'description' => 'A supernatural comedy returns with mysteries inside a haunted mansion.',
+        'rating' => 6.8,
+        'price' => 350.00,
+        'poster_url' => 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=600',
+        'trailer_url' => null,
+        'status' => 'now_showing',
+    ],
+    [
+        'title' => 'Avengers: Doomsday',
+        'genre' => 'Action / Sci-Fi / Adventure',
+        'language' => 'English',
+        'duration' => 150,
+        'release_date' => '2026-12-18',
+        'description' => 'Earth heroes unite against a new threat to the multiverse.',
+        'rating' => 8.0,
+        'price' => 500.00,
+        'poster_url' => 'https://images.unsplash.com/photo-1536440136628-849c177e76a1?w=600',
+        'trailer_url' => null,
+        'status' => 'coming_soon',
+    ],
+    [
+        'title' => 'Dune: Part Three',
+        'genre' => 'Sci-Fi / Adventure / Drama',
+        'language' => 'English',
+        'duration' => 165,
+        'release_date' => '2026-12-18',
+        'description' => 'The next chapter of a sweeping science-fiction saga on Arrakis.',
+        'rating' => 8.2,
+        'price' => 500.00,
+        'poster_url' => 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=600',
+        'trailer_url' => null,
+        'status' => 'coming_soon',
+    ],
+    [
+        'title' => 'Moana 2',
+        'genre' => 'Animation / Adventure / Family',
+        'language' => 'English',
+        'duration' => 100,
+        'release_date' => '2024-11-27',
+        'description' => 'Moana and Maui set sail on a new voyage across the ocean.',
+        'rating' => 7.0,
+        'price' => 350.00,
+        'poster_url' => 'https://images.unsplash.com/photo-1473116763249-2faaef81ccda?w=600',
+        'trailer_url' => null,
+        'status' => 'now_showing',
+    ],
+    [
+        'title' => 'Mufasa',
+        'genre' => 'Animation / Adventure / Family',
+        'language' => 'English',
+        'duration' => 118,
+        'release_date' => '2024-12-20',
+        'description' => 'A journey through the origins and early life of Mufasa.',
+        'rating' => 7.5,
+        'price' => 350.00,
+        'poster_url' => 'https://images.unsplash.com/photo-1546182990-dffeafbe841d?w=600',
+        'trailer_url' => null,
+        'status' => 'now_showing',
+    ],
+    [
+        'title' => 'The Angry Birds Movie 3',
+        'genre' => 'Animation / Comedy / Family',
+        'language' => 'English',
+        'duration' => 100,
+        'release_date' => '2026-12-23',
+        'description' => 'Red, Chuck, and the flock return for another animated adventure.',
+        'rating' => 7.0,
+        'price' => 350.00,
+        'poster_url' => 'https://images.unsplash.com/photo-1635805737707-575885ab0820?w=600',
+        'trailer_url' => null,
+        'status' => 'coming_soon',
+    ],
+    [
+        'title' => 'Jumanji: Open World',
+        'genre' => 'Action / Adventure / Comedy',
+        'language' => 'English',
+        'duration' => 125,
+        'release_date' => '2026-12-25',
+        'description' => 'A new game draws its players into an unpredictable world.',
+        'rating' => 7.2,
+        'price' => 400.00,
+        'poster_url' => 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=600',
+        'trailer_url' => null,
+        'status' => 'coming_soon',
+    ],
+];
 
-$genres = ['Action', 'Romance', 'Drama', 'Comedy', 'Thriller', 'Sci-Fi', 'Horror', 'Adventure', 'Animation', 'Biography'];
-$statuses = ['now_showing', 'coming_soon'];
+$find_stmt = $conn->prepare('SELECT id FROM movies WHERE title = ? LIMIT 1');
+$insert_stmt = $conn->prepare(
+    'INSERT INTO movies
+        (title, genre, language, duration, release_date, description, rating, price, show_times, poster_url, trailer_url, status, poster_image)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+);
+$update_stmt = $conn->prepare(
+    'UPDATE movies
+     SET genre = ?, language = ?, duration = ?, release_date = ?, description = ?, rating = ?, price = ?,
+         show_times = ?, poster_url = ?, trailer_url = COALESCE(NULLIF(?, \'\'), trailer_url), status = ?, poster_image = ?
+     WHERE id = ?'
+);
 
-$english_titles = ['Starlight Odyssey', 'Shadow of the Empire', 'Echoes of Time', 'Neon City Nights', 'The Last Horizon', 'Beyond the Stars', 'Silent Witness', 'Cybernetic Dawn', 'Fading Memories', 'The Rogue Agent'];
-$hindi_titles = ['Safar', 'Dil Ka Rishta', 'Aashiqui Forever', 'Zindagi Ke Rang', 'Raat Ka Saudagar', 'Kismat Ka Khel', 'Junoon', 'Khamoshiyan', 'Pyar Ka Safar', 'Toofaan'];
-$nepali_titles = ['Himalayan Tale', 'Gauko Katha', 'Sunaulo Bihani', 'Pahad Ko Maya', 'Bandaki', 'Karma', 'Mero Desh', 'Sano Sansar', 'Ujhyalo', 'Bagmati Blues'];
+if (!$find_stmt || !$insert_stmt || !$update_stmt) {
+    throw new RuntimeException('Failed to prepare movie seed statements: ' . $conn->error);
+}
 
+$find_stmt->bind_result($existing_id);
 $inserted_count = 0;
+$updated_count = 0;
 
-echo "<h2>Starting to insert 1,000 movies... Please wait.</h2>";
+foreach ($movies as $movie) {
+    $title = $movie['title'];
+    $genre = $movie['genre'];
+    $language = $movie['language'];
+    $duration = $movie['duration'];
+    $release_date = $movie['release_date'];
+    $description = $movie['description'];
+    $rating = $movie['rating'];
+    $price = $movie['price'];
+    $show_times = $default_show_times;
+    $poster_url = $movie['poster_url'];
+    $trailer_url = $movie['trailer_url'];
+    $status = $movie['status'];
+    $poster_image = $poster_url;
 
-// Loop to generate 1,000 movies dynamically without duplicates
-for ($i = 1; $i <= 1000; $i++) {
-    // Pick category style
-    $cat = $i % 3;
-    if ($cat === 0) {
-        $title = $english_titles[array_rand($english_titles)] . " " . $i;
-        $desc = "An epic English cinematic drama filled with unexpected twists, intense emotions, and brilliant performances.";
-    } elseif ($cat === 1) {
-        $title = $hindi_titles[array_rand($hindi_titles)] . " " . $i;
-        $desc = "A passionate and blockbuster Hindi romantic and emotional drama that captures the heart of viewers.";
-    } else {
-        $title = $nepali_titles[array_rand($nepali_titles)] . " " . $i;
-        $desc = "A native Nepali masterpiece reflecting local culture, traditional values, and deep human struggles.";
+    $find_stmt->bind_param('s', $title);
+    if (!$find_stmt->execute()) {
+        throw new RuntimeException('Failed to look up movie "' . $title . '": ' . $find_stmt->error);
     }
 
-    $genre = $genres[array_rand($genres)] . ' / ' . $genres[array_rand($genres)];
-    $duration = rand(100, 190);
-    $price = rand(300, 500);
-    $rating = round(rand(70, 95) / 10, 1);
-    $poster = 'https://images.unsplash.com/photo-' . rand(1485000000000, 1550000000000) . '?w=600';
-    $trailer = 'https://www.youtube.com/watch?v=d9MyW72ELq0';
-    $status = $statuses[array_rand($statuses)];
+    $find_stmt->store_result();
+    $movie_exists = $find_stmt->num_rows > 0;
+    if ($movie_exists) {
+        $find_stmt->fetch();
+    }
+    $find_stmt->free_result();
 
-    // Use INSERT IGNORE to prevent duplicate title errors
-    $stmt = $conn->prepare("INSERT IGNORE INTO movies (title, description, genre, duration, price, rating, poster_image, trailer_url, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
-    $stmt->bind_param("sssiidsss", $title, $description, $genre, $duration, $price, $rating, $poster, $trailer, $status);
-    
-    if ($stmt->execute()) {
-        if ($stmt->affected_rows > 0) {
-            $inserted_count++;
+    if ($movie_exists) {
+        $movie_id = (int)$existing_id;
+        $update_stmt->bind_param(
+            'ssissddsssssi',
+            $genre,
+            $language,
+            $duration,
+            $release_date,
+            $description,
+            $rating,
+            $price,
+            $show_times,
+            $poster_url,
+            $trailer_url,
+            $status,
+            $poster_image,
+            $movie_id
+        );
+        if (!$update_stmt->execute()) {
+            throw new RuntimeException('Failed to update movie "' . $title . '": ' . $update_stmt->error);
         }
+        $updated_count++;
+    } else {
+        $insert_stmt->bind_param(
+            'sssissddsssss',
+            $title,
+            $genre,
+            $language,
+            $duration,
+            $release_date,
+            $description,
+            $rating,
+            $price,
+            $show_times,
+            $poster_url,
+            $trailer_url,
+            $status,
+            $poster_image
+        );
+        if (!$insert_stmt->execute()) {
+            throw new RuntimeException('Failed to insert movie "' . $title . '": ' . $insert_stmt->error);
+        }
+        $inserted_count++;
     }
 }
 
-echo "<h3 style='color: green;'>Successfully added " . $inserted_count . " unique movies to your database!</h3>";
-echo "<br><a href='index.php' style='padding: 10px 20px; background: #6366f1; color: white; text-decoration: none; border-radius: 5px;'>Go to Home Page</a>";
+$find_stmt->close();
+$insert_stmt->close();
+$update_stmt->close();
+
+$message = 'Catalog seeding complete: ' . $inserted_count . ' inserted, ' . $updated_count . ' updated.';
+if (PHP_SAPI === 'cli') {
+    echo $message . PHP_EOL;
+} else {
+    echo '<h2>' . htmlspecialchars($message, ENT_QUOTES, 'UTF-8') . '</h2>';
+    echo '<p><a href="index.php#movies">View Explore Movies</a></p>';
+}
 ?>

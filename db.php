@@ -1,9 +1,9 @@
 <?php
 // Database Configuration
-$host = "127.0.0.1";
-$user = "root";
-$pass = "";
-$db   = "theater_db";
+$host = "sql110.infinityfree.com";
+$user = "if0_43487307";
+$pass = "QsiIGoRMDYUM";
+$db   = "if0_43487307_theater_app";
 $port = 3306; // Adjust port if needed (3306/3307)
 
 // Connect without database first in case it needs to be created
@@ -41,39 +41,37 @@ $conn->query("CREATE TABLE IF NOT EXISTS users (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 
-// Add phone/profile_image/created_at to users if missing
-if (!columnExists($conn, 'users', 'phone')) {
-    $conn->query("ALTER TABLE users ADD COLUMN phone VARCHAR(20) DEFAULT NULL AFTER email");
-}
-if (!columnExists($conn, 'users', 'profile_image')) {
-    $conn->query("ALTER TABLE users ADD COLUMN profile_image VARCHAR(255) DEFAULT NULL AFTER password");
-}
-if (!columnExists($conn, 'users', 'is_verified')) {
-    $conn->query("ALTER TABLE users ADD COLUMN is_verified TINYINT(1) DEFAULT 1 AFTER profile_image");
-}
-if (!columnExists($conn, 'users', 'created_at')) {
-    $conn->query("ALTER TABLE users ADD COLUMN created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP");
-}
-
 // Movies table
 $conn->query("CREATE TABLE IF NOT EXISTS movies (
     id INT AUTO_INCREMENT PRIMARY KEY,
     title VARCHAR(200) NOT NULL,
     genre VARCHAR(100) NOT NULL,
+    language VARCHAR(50) DEFAULT NULL,
     duration INT NOT NULL DEFAULT 120,
-    price DECIMAL(10,2) NOT NULL DEFAULT 350.00,
-    poster_image VARCHAR(500) DEFAULT NULL,
+    release_date DATE DEFAULT NULL,
     description TEXT DEFAULT NULL,
     rating DECIMAL(2,1) DEFAULT 4.5,
-    trailer_url VARCHAR(500) DEFAULT NULL,
+    price DECIMAL(10,2) NOT NULL DEFAULT 350.00,
     show_times VARCHAR(255) DEFAULT '10:30 AM, 02:00 PM, 05:30 PM, 08:45 PM',
-    status ENUM('now_showing', 'coming_soon') DEFAULT 'now_showing',
+    poster_url VARCHAR(500) DEFAULT NULL,
+    poster_image VARCHAR(500) DEFAULT NULL,
+    trailer_url VARCHAR(500) DEFAULT NULL,
+    status VARCHAR(50) DEFAULT 'now_showing',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 
 // Add columns to movies if missing
+if (!columnExists($conn, 'movies', 'language')) {
+    $conn->query("ALTER TABLE movies ADD COLUMN language VARCHAR(50) DEFAULT NULL AFTER genre");
+}
+if (!columnExists($conn, 'movies', 'release_date')) {
+    $conn->query("ALTER TABLE movies ADD COLUMN release_date DATE DEFAULT NULL AFTER duration");
+}
 if (!columnExists($conn, 'movies', 'poster_image')) {
     $conn->query("ALTER TABLE movies ADD COLUMN poster_image VARCHAR(500) DEFAULT NULL AFTER price");
+}
+if (!columnExists($conn, 'movies', 'poster_url')) {
+    $conn->query("ALTER TABLE movies ADD COLUMN poster_url VARCHAR(500) DEFAULT NULL AFTER show_times");
 }
 if (!columnExists($conn, 'movies', 'description')) {
     $conn->query("ALTER TABLE movies ADD COLUMN description TEXT DEFAULT NULL AFTER poster_image");
@@ -88,7 +86,18 @@ if (!columnExists($conn, 'movies', 'show_times')) {
     $conn->query("ALTER TABLE movies ADD COLUMN show_times VARCHAR(255) DEFAULT '10:30 AM, 02:00 PM, 05:30 PM, 08:45 PM' AFTER trailer_url");
 }
 if (!columnExists($conn, 'movies', 'status')) {
-    $conn->query("ALTER TABLE movies ADD COLUMN status ENUM('now_showing', 'coming_soon') DEFAULT 'now_showing' AFTER show_times");
+    $conn->query("ALTER TABLE movies ADD COLUMN status VARCHAR(50) DEFAULT 'now_showing' AFTER trailer_url");
+}
+
+$status_column_result = $conn->query("SHOW COLUMNS FROM movies LIKE 'status'");
+$status_column = $status_column_result ? $status_column_result->fetch_assoc() : null;
+if ($status_column && strtolower($status_column['Type']) !== 'varchar(50)') {
+    $conn->query("ALTER TABLE movies MODIFY COLUMN status VARCHAR(50) DEFAULT 'now_showing'");
+}
+
+if (columnExists($conn, 'movies', 'poster_image') && columnExists($conn, 'movies', 'poster_url')) {
+    $conn->query("UPDATE movies SET poster_url = poster_image WHERE (poster_url IS NULL OR TRIM(poster_url) = '') AND poster_image IS NOT NULL AND TRIM(poster_image) != ''");
+    $conn->query("UPDATE movies SET poster_image = poster_url WHERE (poster_image IS NULL OR TRIM(poster_image) = '') AND poster_url IS NOT NULL AND TRIM(poster_url) != ''");
 }
 
 // Bookings table
@@ -107,17 +116,6 @@ $conn->query("CREATE TABLE IF NOT EXISTS bookings (
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     FOREIGN KEY (movie_id) REFERENCES movies(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
-
-// Add columns to bookings if missing
-if (!columnExists($conn, 'bookings', 'show_time')) {
-    $conn->query("ALTER TABLE bookings ADD COLUMN show_time VARCHAR(50) DEFAULT '05:30 PM' AFTER seat_number");
-}
-if (!columnExists($conn, 'bookings', 'total_amount')) {
-    $conn->query("ALTER TABLE bookings ADD COLUMN total_amount DECIMAL(10,2) NOT NULL DEFAULT 350.00 AFTER show_time");
-}
-if (!columnExists($conn, 'bookings', 'ticket_code')) {
-    $conn->query("ALTER TABLE bookings ADD COLUMN ticket_code VARCHAR(50) DEFAULT NULL AFTER transaction_id");
-}
 
 // Ensure default rich sample movies exist if database is fresh
 $check_movies = $conn->query("SELECT COUNT(*) as cnt FROM movies");

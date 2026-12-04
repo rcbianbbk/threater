@@ -8,20 +8,35 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 include 'includes/header.php';
 
-// Fetch movies grouped by status
-$now_showing = $conn->query("SELECT * FROM movies WHERE status = 'now_showing' OR status IS NULL ORDER BY id DESC");
-$coming_soon = $conn->query("SELECT * FROM movies WHERE status = 'coming_soon' ORDER BY id DESC");
+// Include current, upcoming, blank, and NULL statuses used by existing movie rows.
+$explore_movies = $conn->query("SELECT * FROM movies WHERE status IS NULL OR TRIM(status) = '' OR LOWER(TRIM(status)) IN ('now_showing', 'now showing', 'coming_soon', 'coming soon', 'coming-soon', 'upcoming', 'pre_order', 'pre-order') ORDER BY id DESC");
 
-// Featured movie for Hero Banner
-$featured_res = $conn->query("SELECT * FROM movies ORDER BY rating DESC, id DESC LIMIT 1");
+// Feature the next upcoming release when one exists; otherwise use the highest-rated movie.
+$featured_res = $conn->query("SELECT * FROM movies
+    WHERE LOWER(TRIM(COALESCE(status, ''))) IN ('coming_soon', 'coming soon', 'upcoming', 'pre_order', 'pre-order')
+    ORDER BY (release_date IS NULL), release_date ASC, rating DESC, id DESC
+    LIMIT 1");
+if (!$featured_res || $featured_res->num_rows === 0) {
+    $featured_res = $conn->query("SELECT * FROM movies ORDER BY rating DESC, id DESC LIMIT 1");
+}
 $featured_movie = ($featured_res && $featured_res->num_rows > 0) ? $featured_res->fetch_assoc() : null;
+$featured_status = strtolower(trim((string)($featured_movie['status'] ?? '')));
+$featured_is_coming_soon = in_array($featured_status, ['coming_soon', 'coming soon', 'upcoming', 'pre_order', 'pre-order'], true);
+$featured_release_label = '';
+if ($featured_is_coming_soon && !empty($featured_movie['release_date'])) {
+    $featured_release_timestamp = strtotime($featured_movie['release_date']);
+    if ($featured_release_timestamp !== false) {
+        $featured_release_label = date('M j, Y', $featured_release_timestamp);
+    }
+}
 
-// Collect unique genres for filter chips
+// Collect unique genres for filter chips (supports '/' or ',' separators)
 $genres = ['All'];
-$all_genres_res = $conn->query("SELECT DISTINCT genre FROM movies");
+$all_genres_res = $conn->query("SELECT DISTINCT genre FROM movies WHERE genre IS NOT NULL AND genre != ''");
 if ($all_genres_res) {
     while($g = $all_genres_res->fetch_assoc()) {
-        $parts = explode('/', $g['genre']);
+        $normalized = str_replace(',', '/', $g['genre']);
+        $parts = explode('/', $normalized);
         foreach($parts as $p) {
             $trimmed = trim($p);
             if ($trimmed && !in_array($trimmed, $genres)) {
@@ -33,26 +48,39 @@ if ($all_genres_res) {
 
 // Check if user is logged in
 $is_logged_in = isset($_SESSION['user_id']) ? 'true' : 'false';
+
+$featured_poster = 'assets/images/movie-poster-placeholder.svg';
+if ($featured_movie) {
+    foreach (['poster_url', 'poster_image'] as $poster_column) {
+        if (isset($featured_movie[$poster_column]) && trim((string)$featured_movie[$poster_column]) !== '') {
+            $featured_poster = trim((string)$featured_movie[$poster_column]);
+            break;
+        }
+    }
+}
 ?>
 
 <main style="background-color: #0c0c0c; color: #e5e5e5; min-height: 100vh;">
     <!-- Hero Spotlight Banner -->
     <?php if($featured_movie): ?>
-    <section class="container" style="padding-top: 20px; margin-bottom: 40px;">
-        <div class="glass-card" style="min-height: 440px; display: flex; flex-direction: column; justify-content: flex-end; padding: 40px; position: relative; background: linear-gradient(180deg, rgba(12,12,12,0.1) 0%, rgba(12,12,12,0.95) 100%), url('<?= htmlspecialchars($featured_movie['poster_image'] ?: 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=1200') ?>') center/cover no-repeat; border-radius: 16px; border: 1px solid rgba(229,9,20,0.3);">
+    <section class="container hero-section" style="padding-top: 20px; margin-bottom: 40px;">
+        <div class="glass-card hero-spotlight" style="min-height: 440px; display: flex; flex-direction: column; justify-content: flex-end; padding: 40px; position: relative; background-image: linear-gradient(180deg, rgba(12,12,12,0.1) 0%, rgba(12,12,12,0.95) 100%), url('<?= htmlspecialchars($featured_poster, ENT_QUOTES, 'UTF-8') ?>'), url('assets/images/movie-poster-placeholder.svg'); background-position: center, center, center; background-size: cover, cover, cover; background-repeat: no-repeat; border-radius: 16px; border: 1px solid rgba(229,9,20,0.3);">
             
-            <div style="position: absolute; top: 25px; left: 30px; display: flex; gap: 10px;">
-                <span style="background: rgba(229,9,20,0.9); color: #fff; backdrop-filter: blur(8px); padding: 6px 14px; font-size: 12px; border-radius: 20px; font-weight: 600;">
-                    <i class="fa-solid fa-fire" style="color: #ffd700; margin-right: 4px;"></i> FEATURED PREMIERE
+            <div class="hero-badges" style="position: absolute; top: 25px; left: 30px; display: flex; gap: 10px;">
+                <span class="<?= $featured_is_coming_soon ? 'hero-preorder-badge' : '' ?>" style="background: rgba(229,9,20,0.9); color: #fff; backdrop-filter: blur(8px); padding: 6px 14px; font-size: 12px; border-radius: 20px; font-weight: 600;">
+                    <i class="fa-solid <?= $featured_is_coming_soon ? 'fa-calendar-check' : 'fa-fire' ?>" style="color: #ffd700; margin-right: 4px;"></i> <?= $featured_is_coming_soon ? 'PRE-ORDER OPEN' : 'FEATURED PREMIERE' ?>
                 </span>
+                <?php if ($featured_is_coming_soon): ?>
+                    <span class="hero-release-badge"><i class="fa-regular fa-calendar"></i> <?= $featured_release_label ? 'Releases ' . htmlspecialchars($featured_release_label) : 'Coming Soon' ?></span>
+                <?php endif; ?>
                 <span style="background: rgba(0,0,0,0.7); color: #ffd700; border: 1px solid rgba(255,215,0,0.3); padding: 6px 12px; font-size: 13px; border-radius: 20px; font-weight: 600;">
-                    <i class="fa-solid fa-star"></i> <?= number_format($featured_movie['rating'] ?: 4.8, 1) ?> / 10
+                    <i class="fa-solid fa-star"></i> <?= number_format((float)($featured_movie['rating'] ?: 4.8), 1) ?> / 10
                 </span>
             </div>
 
-            <div style="max-width: 680px; position: relative; z-index: 2;">
+            <div class="hero-copy" style="max-width: 680px; position: relative; z-index: 2;">
                 <p style="color: #ffd700; font-weight: 700; text-transform: uppercase; letter-spacing: 1.5px; font-size: 13px; margin-bottom: 8px;">
-                    <?= htmlspecialchars($featured_movie['genre']) ?> • <?= $featured_movie['duration'] ?> Mins
+                    <?= htmlspecialchars($featured_movie['genre']) ?> • <?= (int)$featured_movie['duration'] ?> Mins
                 </p>
                 <h1 style="font-size: clamp(28px, 4vw, 46px); color: #fff; margin-bottom: 14px; line-height: 1.15; font-weight: 800;">
                     <?= htmlspecialchars($featured_movie['title']) ?>
@@ -60,10 +88,13 @@ $is_logged_in = isset($_SESSION['user_id']) ? 'true' : 'false';
                 <p style="color: #b3b3b3; font-size: 15px; line-height: 1.6; margin-bottom: 24px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;">
                     <?= htmlspecialchars($featured_movie['description'] ?: 'Immerse yourself in breathtaking visuals and cinematic storytelling on our ultra-wide laser screen with Dolby Atmos.') ?>
                 </p>
+                <?php if ($featured_is_coming_soon): ?>
+                    <p class="hero-preorder-note">Pre-order tickets<?= $featured_release_label ? ' · Releases ' . htmlspecialchars($featured_release_label) : '' ?></p>
+                <?php endif; ?>
                 
-                <div style="display: flex; flex-wrap: wrap; gap: 14px; align-items: center;">
-                    <a href="book.php?movie_id=<?= $featured_movie['id'] ?>" onclick="handleBooking(event, this.href)" class="btn btn-accent btn-lg" style="background: #e50914; color: #fff; border: none; padding: 12px 24px; border-radius: 8px; font-weight: 600; text-decoration: none;">
-                        <i class="fa-solid fa-ticket"></i> Book Tickets Now (Rs. <?= number_format($featured_movie['price'], 2) ?>)
+                <div class="hero-ctas" style="display: flex; flex-wrap: wrap; gap: 14px; align-items: center;">
+                    <a href="book.php?movie_id=<?= (int)$featured_movie['id'] ?>" onclick="handleBooking(event, this.href)" class="btn btn-accent btn-lg" style="background: #e50914; color: #fff; border: none; padding: 12px 24px; border-radius: 8px; font-weight: 600; text-decoration: none;">
+                        <i class="fa-solid fa-ticket"></i> <?= $featured_is_coming_soon ? 'Pre-Order Tickets' : 'Book Tickets Now' ?> (Rs. <?= number_format((float)$featured_movie['price'], 2) ?>)
                     </a>
                     <?php if(!empty($featured_movie['trailer_url'])): ?>
                         <button onclick="openTrailer('<?= addslashes(htmlspecialchars($featured_movie['title'])) ?>', '<?= htmlspecialchars($featured_movie['trailer_url']) ?>')" class="btn btn-outline btn-lg" style="backdrop-filter: blur(10px); background: rgba(255,255,255,0.08); color: #fff; border: 1px solid rgba(255,255,255,0.2); padding: 12px 24px; border-radius: 8px; cursor: pointer;">
@@ -77,22 +108,22 @@ $is_logged_in = isset($_SESSION['user_id']) ? 'true' : 'false';
     <?php endif; ?>
 
     <!-- Search & Filter Controls -->
-    <section class="container" id="movies" style="margin-bottom: 30px;">
+    <section class="container explore-section" id="movies" style="margin-bottom: 30px;">
         <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 20px; margin-bottom: 25px;">
-            <div>
+            <div class="explore-heading">
                 <h2 style="font-size: 28px; margin-bottom: 4px; color: #fff;">Explore Movies</h2>
                 <p style="color: #999; font-size: 14px;">Select your movie, choose your seats, and enjoy the show</p>
             </div>
 
             <!-- Live Search Bar -->
-            <div style="position: relative; min-width: 280px; max-width: 380px; width: 100%;">
+            <div class="movie-search-wrap" style="position: relative; min-width: 280px; max-width: 380px; width: 100%;">
                 <i class="fa-solid fa-magnifying-glass" style="position: absolute; left: 16px; top: 50%; transform: translateY(-50%); color: #777;"></i>
                 <input type="text" id="movieSearch" placeholder="Search by title, genre..." style="width: 100%; padding: 12px 16px 12px 42px; background: #141414; border: 1px solid rgba(255,255,255,0.15); color: #fff; border-radius: 30px; outline: none;" onkeyup="filterMovies()">
             </div>
         </div>
 
         <!-- Filter Chips -->
-        <div style="display: flex; gap: 10px; overflow-x: auto; padding-bottom: 10px; margin-bottom: 25px;">
+        <div class="genre-filters" style="display: flex; gap: 10px; overflow-x: auto; padding-bottom: 10px; margin-bottom: 25px;">
             <?php foreach(array_slice($genres, 0, 8) as $index => $gn): ?>
                 <button class="genre-filter-btn" onclick="filterGenre('<?= htmlspecialchars($gn) ?>', this)" style="padding: 8px 16px; border-radius: 20px; font-size: 13px; cursor: pointer; white-space: nowrap; border: 1px solid <?= ($index === 0) ? '#e50914' : 'rgba(255,255,255,0.2)' ?>; background: <?= ($index === 0) ? '#e50914' : '#141414' ?>; color: #fff; transition: 0.2s;">
                     <?= htmlspecialchars($gn) ?>
@@ -101,37 +132,59 @@ $is_logged_in = isset($_SESSION['user_id']) ? 'true' : 'false';
         </div>
     </section>
 
-    <!-- Now Showing Movie Grid -->
-    <section class="container" style="margin-bottom: 60px;">
-        <div id="moviesGrid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 28px;">
-            <?php if ($now_showing && $now_showing->num_rows > 0): ?>
-                <?php while($m = $now_showing->fetch_assoc()): 
-                    $poster = !empty($m['poster_image']) ? $m['poster_image'] : 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=600';
-                    $rating = !empty($m['rating']) ? $m['rating'] : 4.5;
+    <!-- Now Showing and Coming Soon Movie Grid -->
+    <section class="container movie-grid-section" style="margin-bottom: 60px;">
+        <div id="moviesGrid" class="movie-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 28px;">
+            <?php if ($explore_movies && $explore_movies->num_rows > 0): ?>
+                <?php while($m = $explore_movies->fetch_assoc()):
+                    $poster = 'assets/images/movie-poster-placeholder.svg';
+                    foreach (['poster_url', 'poster_image'] as $poster_column) {
+                        if (isset($m[$poster_column]) && trim((string)$m[$poster_column]) !== '') {
+                            $poster = trim((string)$m[$poster_column]);
+                            break;
+                        }
+                    }
+                    $rating = !empty($m['rating']) ? (float)$m['rating'] : 4.5;
+                    $primary_genre = trim(explode('/', str_replace(',', '/', (string)$m['genre']))[0]);
+                    $movie_status = strtolower(trim((string)($m['status'] ?? '')));
+                    $is_coming_soon = in_array($movie_status, ['coming_soon', 'coming soon', 'upcoming', 'pre_order', 'pre-order'], true);
+                    $release_label = '';
+                    if ($is_coming_soon && !empty($m['release_date'])) {
+                        $release_timestamp = strtotime($m['release_date']);
+                        if ($release_timestamp !== false) {
+                            $release_label = date('M j, Y', $release_timestamp);
+                        }
+                    }
                 ?>
                     <div class="movie-card" data-title="<?= strtolower(htmlspecialchars($m['title'])) ?>" data-genre="<?= strtolower(htmlspecialchars($m['genre'])) ?>" style="background: #141414; border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column;">
-                        <div style="position: relative; height: 360px; overflow: hidden;">
-                            <img src="<?= htmlspecialchars($poster) ?>" alt="<?= htmlspecialchars($m['title']) ?>" style="width: 100%; height: 100%; object-fit: cover;" onerror="this.src='https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=600'">
+                        <div class="movie-poster-wrap" style="position: relative; height: 360px; overflow: hidden;">
+                            <img class="movie-poster-image" src="<?= htmlspecialchars($poster, ENT_QUOTES, 'UTF-8') ?>" alt="<?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>" style="width: 100%; height: 100%; object-fit: cover;" onerror="this.onerror=null;this.src='assets/images/movie-poster-placeholder.svg'">
                             
                             <div style="position: absolute; top: 12px; left: 12px; right: 12px; display: flex; justify-content: space-between; align-items: center;">
-                                <span style="background: rgba(229,9,20,0.9); color: #fff; padding: 4px 10px; font-size: 10px; font-weight: bold; border-radius: 4px;">NOW SHOWING</span>
+                                <span class="movie-status-badge <?= $is_coming_soon ? 'coming-soon' : '' ?>" style="background: <?= $is_coming_soon ? 'rgba(245,158,11,0.95)' : 'rgba(229,9,20,0.9)' ?>; color: #fff; padding: 4px 10px; font-size: 10px; font-weight: bold; border-radius: 4px;"><?= $is_coming_soon ? 'COMING SOON' : 'NOW SHOWING' ?></span>
                                 <span style="background: rgba(0,0,0,0.8); color: #ffd700; padding: 4px 8px; font-size: 11px; font-weight: bold; border-radius: 4px;"><i class="fa-solid fa-star"></i> <?= number_format($rating, 1) ?></span>
                             </div>
+                            <?php if ($is_coming_soon): ?>
+                                <div class="movie-preorder-ribbon">
+                                    <strong>PRE-ORDER</strong>
+                                    <span><?= $release_label ? 'Releases ' . htmlspecialchars($release_label) : 'Coming Soon' ?></span>
+                                </div>
+                            <?php endif; ?>
                         </div>
 
                         <div style="padding: 16px; display: flex; flex-direction: column; flex: 1; justify-content: space-between;">
                             <div>
                                 <h3 style="font-size: 18px; color: #fff; margin-bottom: 6px; font-weight: 700;"><?= htmlspecialchars($m['title']) ?></h3>
                                 <div style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: #aaa; margin-bottom: 10px;">
-                                    <span style="color: #ffd700;"><?= htmlspecialchars(explode('/', $m['genre'])[0]) ?></span>
+                                    <span style="color: #ffd700;"><?= htmlspecialchars($primary_genre) ?></span>
                                     <span>•</span>
-                                    <span><i class="fa-regular fa-clock"></i> <?= $m['duration'] ?>m</span>
+                                    <span><i class="fa-regular fa-clock"></i> <?= (int)$m['duration'] ?>m</span>
                                 </div>
                             </div>
 
-                            <div style="display: flex; justify-content: space-between; align-items: center; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 12px;">
+                            <div class="movie-price-actions" style="display: flex; justify-content: space-between; align-items: center; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 12px;">
                                 <div style="color: #fff; font-size: 15px; font-weight: 700;">
-                                    <small style="color: #e50914; font-size: 11px;">Rs.</small> <?= number_format($m['price'], 2) ?>
+                                    <small style="color: #e50914; font-size: 11px;">Rs.</small> <?= number_format((float)$m['price'], 2) ?>
                                 </div>
                                 
                                 <div style="display: flex; gap: 6px;">
@@ -140,8 +193,8 @@ $is_logged_in = isset($_SESSION['user_id']) ? 'true' : 'false';
                                             <i class="fa-solid fa-play" style="color: #e50914;"></i>
                                         </button>
                                     <?php endif; ?>
-                                    <a href="book.php?movie_id=<?= $m['id'] ?>" onclick="handleBooking(event, this.href)" style="background: #e50914; color: #fff; padding: 6px 12px; border-radius: 6px; text-decoration: none; font-size: 12px; font-weight: 600;">
-                                        <i class="fa-solid fa-ticket"></i> Book
+                                    <a href="book.php?movie_id=<?= (int)$m['id'] ?>" onclick="handleBooking(event, this.href)" style="background: #e50914; color: #fff; padding: 6px 12px; border-radius: 6px; text-decoration: none; font-size: 12px; font-weight: 600;">
+                                        <i class="fa-solid fa-ticket"></i> <?= $is_coming_soon ? 'Pre-Order' : 'Book' ?>
                                     </a>
                                 </div>
                             </div>
@@ -197,6 +250,20 @@ $is_logged_in = isset($_SESSION['user_id']) ? 'true' : 'false';
     </div>
 </div>
 
+<div id="ageWarningModal" style="display:none; position:fixed; inset:0; z-index:9999999; background:rgba(0,0,0,0.85); backdrop-filter:blur(12px); align-items:center; justify-content:center; padding:20px;">
+    <div style="background:#141414; border:1px solid rgba(229,9,20,0.5); border-radius:24px; width:100%; max-width:440px; padding:32px; text-align:center; box-shadow:0 25px 50px rgba(0,0,0,0.9);">
+        <div style="width:70px; height:70px; background:rgba(229,9,20,0.15); border-radius:50%; display:flex; align-items:center; justify-content:center; margin:0 auto 20px; color:#e50914; font-size:28px;">
+            <i class="fa-solid fa-triangle-exclamation"></i>
+        </div>
+        <h3 style="color:#fff; font-size:22px; margin:0 0 10px;">Age Restriction Notice</h3>
+        <p style="color:#ccc; font-size:14px; margin:0 0 25px; line-height:1.6;">यो चलचित्र 13 वर्ष वा सोभन्दा माथिका दर्शकहरूका लागि मात्र हो। के तपाईं 13+ उमेर पुगेको छ वा अनुमति छ?</p>
+        <div style="display:flex; gap:12px; flex-direction:column;">
+            <button id="confirmAgeBtn" type="button" style="background:#e50914; color:#fff; border:none; padding:14px; border-radius:12px; font-weight:700; cursor:pointer;">म 13+ वर्षको छु, अगाडि बढ्नुहोस्</button>
+            <button type="button" onclick="closeAgeWarning()" style="background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.15); color:#fff; padding:12px; border-radius:12px; font-weight:600; cursor:pointer;">रद्द गर्नुहोस् (Cancel)</button>
+        </div>
+    </div>
+</div>
+
 <!-- Client Login Popup Modal -->
 <div id="clientLoginModal" style="display:none; position:fixed; inset:0; z-index:9999999; background:rgba(0,0,0,0.85); backdrop-filter:blur(10px); align-items:center; justify-content:center; padding:20px;">
     <div style="background:#141414; border:1px solid rgba(212,175,55,0.4); border-radius:16px; width:100%; max-width:400px; padding:40px; box-shadow:0 15px 35px rgba(0,0,0,0.8); position:relative;">
@@ -230,13 +297,31 @@ $is_logged_in = isset($_SESSION['user_id']) ? 'true' : 'false';
 
 <script>
 const isLoggedIn = <?= $is_logged_in ?>;
+let pendingBookingUrl = '';
 
 function handleBooking(event, targetUrl) {
+    event.preventDefault();
+    pendingBookingUrl = targetUrl;
+
     if (!isLoggedIn) {
-        event.preventDefault();
         document.getElementById('loginPromptModal').style.display = 'flex';
         return false;
     }
+
+    document.getElementById('ageWarningModal').style.display = 'flex';
+    return false;
+}
+
+document.getElementById('confirmAgeBtn').addEventListener('click', function() {
+    document.getElementById('ageWarningModal').style.display = 'none';
+    if (pendingBookingUrl) {
+        window.location.href = pendingBookingUrl;
+    }
+});
+
+function closeAgeWarning() {
+    document.getElementById('ageWarningModal').style.display = 'none';
+    pendingBookingUrl = '';
 }
 
 function closeLoginPrompt() {

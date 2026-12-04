@@ -180,7 +180,7 @@ $current_script = basename($_SERVER['PHP_SELF']);
 
     <!-- Luxury VIP Navigation Bar (Overflow visible हटाइएको ताकि ड्रपडाउन नबाधिओस्) -->
     <header style="background: rgba(7, 7, 7, 0.95); border-bottom: 1px solid rgba(212, 175, 55, 0.2); position: sticky; top: 0; z-index: 1000; backdrop-filter: blur(12px); box-shadow: 0 10px 30px rgba(0,0,0,0.8); overflow: visible !important;">
-        <nav class="navbar" style="display: flex; justify-content: space-between; align-items: center; padding: 16px 35px; max-width: 1400px; margin: 0 auto; overflow: visible !important;">
+        <nav class="navbar" aria-label="Primary navigation" style="display: flex; justify-content: space-between; align-items: center; padding: 16px 35px; max-width: 1400px; margin: 0 auto; overflow: visible !important;">
             
             <div style="display: flex; align-items: center; gap: 12px;">
                 <a href="index.php" class="brand-logo" style="text-decoration: none; font-size: 22px; font-weight: 800; color: #fff; display: flex; align-items: center; gap: 10px; font-family: 'Cinzel', serif; letter-spacing: 1px;">
