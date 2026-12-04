@@ -1,26 +1,29 @@
 <?php
-// Database Configuration
-$host = "sql110.infinityfree.com";
-$user = "if0_43487307";
-$pass = "QsiIGoRMDYUM";
-$db   = "if0_43487307_theater_app";
-$port = 3306; // Adjust port if needed (3306/3307)
+// Local XAMPP defaults can be overridden with DB_HOST, DB_PORT, DB_NAME,
+// DB_USER, and DB_PASS in production.
+$host = getenv('DB_HOST') ?: '127.0.0.1';
+$user = getenv('DB_USER') ?: 'root';
+$pass = getenv('DB_PASS') ?: '';
+$db = getenv('DB_NAME') ?: 'theater_app';
+$port = filter_var(getenv('DB_PORT') ?: '3306', FILTER_VALIDATE_INT, [
+    'options' => ['min_range' => 1, 'max_range' => 65535],
+]);
 
-// Connect without database first in case it needs to be created
-$conn = @new mysqli($host, $user, $pass, "", $port);
-
-if ($conn->connect_error) {
-    die("<div style='font-family:sans-serif; background:#0b0f19; color:#f87171; padding:30px; text-align:center; min-height:100vh;'>
-        <h2>Database Connection Error</h2>
-        <p>Could not connect to MySQL server at {$host}:{$port}.</p>
-        <p>Please ensure MySQL / XAMPP / WAMP is running.</p>
-        <small style='color:#94a3b8;'>Error: " . htmlspecialchars($conn->connect_error) . "</small>
-    </div>");
+if ($port === false) {
+    throw new RuntimeException('DB_PORT must be a valid TCP port.');
 }
 
-// Create database if not exists
-$conn->query("CREATE DATABASE IF NOT EXISTS `$db` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
-$conn->select_db($db);
+try {
+    $conn = new mysqli($host, $user, $pass, $db, $port);
+    $conn->set_charset('utf8mb4');
+} catch (mysqli_sql_exception $exception) {
+    error_log('Database connection failed: ' . $exception->getMessage());
+    http_response_code(500);
+    die("<div style='font-family:sans-serif; background:#0b0f19; color:#f87171; padding:30px; text-align:center; min-height:100vh;'>
+        <h2>Database Connection Error</h2>
+        <p>Check that MySQL is running and DB_HOST, DB_NAME, DB_USER, and DB_PASS are configured correctly.</p>
+    </div>");
+}
 
 // Helper function to check if column exists
 function columnExists($conn, $table, $column) {

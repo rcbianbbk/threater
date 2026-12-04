@@ -8,12 +8,17 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 include 'includes/header.php';
 
-// Include current, upcoming, blank, and NULL statuses used by existing movie rows.
-$explore_movies = $conn->query("SELECT * FROM movies WHERE status IS NULL OR TRIM(status) = '' OR LOWER(TRIM(status)) IN ('now_showing', 'now showing', 'coming_soon', 'coming soon', 'coming-soon', 'upcoming', 'pre_order', 'pre-order') ORDER BY id DESC");
+// Include current/upcoming status variants and future releases with stale status values.
+$explore_movies = $conn->query("SELECT * FROM movies
+    WHERE status IS NULL OR TRIM(status) = ''
+        OR LOWER(TRIM(status)) IN ('now_showing', 'now showing', 'now-showing', 'coming_soon', 'coming soon', 'coming-soon', 'upcoming', 'pre_order', 'pre-order')
+        OR release_date > CURDATE()
+    ORDER BY id DESC");
 
 // Feature the next upcoming release when one exists; otherwise use the highest-rated movie.
 $featured_res = $conn->query("SELECT * FROM movies
-    WHERE LOWER(TRIM(COALESCE(status, ''))) IN ('coming_soon', 'coming soon', 'upcoming', 'pre_order', 'pre-order')
+    WHERE LOWER(TRIM(COALESCE(status, ''))) IN ('coming_soon', 'coming soon', 'coming-soon', 'upcoming', 'pre_order', 'pre-order')
+        OR release_date > CURDATE()
     ORDER BY (release_date IS NULL), release_date ASC, rating DESC, id DESC
     LIMIT 1");
 if (!$featured_res || $featured_res->num_rows === 0) {
@@ -21,7 +26,8 @@ if (!$featured_res || $featured_res->num_rows === 0) {
 }
 $featured_movie = ($featured_res && $featured_res->num_rows > 0) ? $featured_res->fetch_assoc() : null;
 $featured_status = strtolower(trim((string)($featured_movie['status'] ?? '')));
-$featured_is_coming_soon = in_array($featured_status, ['coming_soon', 'coming soon', 'upcoming', 'pre_order', 'pre-order'], true);
+$featured_is_coming_soon = in_array($featured_status, ['coming_soon', 'coming soon', 'coming-soon', 'upcoming', 'pre_order', 'pre-order'], true)
+    || (!empty($featured_movie['release_date']) && $featured_movie['release_date'] > date('Y-m-d'));
 $featured_release_label = '';
 if ($featured_is_coming_soon && !empty($featured_movie['release_date'])) {
     $featured_release_timestamp = strtotime($featured_movie['release_date']);
@@ -97,7 +103,7 @@ if ($featured_movie) {
                         <i class="fa-solid fa-ticket"></i> <?= $featured_is_coming_soon ? 'Pre-Order Tickets' : 'Book Tickets Now' ?> (Rs. <?= number_format((float)$featured_movie['price'], 2) ?>)
                     </a>
                     <?php if(!empty($featured_movie['trailer_url'])): ?>
-                        <button onclick="openTrailer('<?= addslashes(htmlspecialchars($featured_movie['title'])) ?>', '<?= htmlspecialchars($featured_movie['trailer_url']) ?>')" class="btn btn-outline btn-lg" style="backdrop-filter: blur(10px); background: rgba(255,255,255,0.08); color: #fff; border: 1px solid rgba(255,255,255,0.2); padding: 12px 24px; border-radius: 8px; cursor: pointer;">
+                        <button type="button" data-trailer-title="<?= htmlspecialchars($featured_movie['title'], ENT_QUOTES, 'UTF-8') ?>" data-trailer-url="<?= htmlspecialchars($featured_movie['trailer_url'], ENT_QUOTES, 'UTF-8') ?>" class="btn btn-outline btn-lg" style="backdrop-filter: blur(10px); background: rgba(255,255,255,0.08); color: #fff; border: 1px solid rgba(255,255,255,0.2); padding: 12px 24px; border-radius: 8px; cursor: pointer;">
                             <i class="fa-solid fa-play" style="color: #e50914;"></i> Watch Trailer
                         </button>
                     <?php endif; ?>
@@ -118,14 +124,14 @@ if ($featured_movie) {
             <!-- Live Search Bar -->
             <div class="movie-search-wrap" style="position: relative; min-width: 280px; max-width: 380px; width: 100%;">
                 <i class="fa-solid fa-magnifying-glass" style="position: absolute; left: 16px; top: 50%; transform: translateY(-50%); color: #777;"></i>
-                <input type="text" id="movieSearch" placeholder="Search by title, genre..." style="width: 100%; padding: 12px 16px 12px 42px; background: #141414; border: 1px solid rgba(255,255,255,0.15); color: #fff; border-radius: 30px; outline: none;" onkeyup="filterMovies()">
+                <input type="text" id="movieSearch" placeholder="Search by title, genre..." aria-label="Search movies by title or genre" style="width: 100%; padding: 12px 16px 12px 42px; background: #141414; border: 1px solid rgba(255,255,255,0.15); color: #fff; border-radius: 30px; outline: none;">
             </div>
         </div>
 
         <!-- Filter Chips -->
         <div class="genre-filters" style="display: flex; gap: 10px; overflow-x: auto; padding-bottom: 10px; margin-bottom: 25px;">
             <?php foreach(array_slice($genres, 0, 8) as $index => $gn): ?>
-                <button class="genre-filter-btn" onclick="filterGenre('<?= htmlspecialchars($gn) ?>', this)" style="padding: 8px 16px; border-radius: 20px; font-size: 13px; cursor: pointer; white-space: nowrap; border: 1px solid <?= ($index === 0) ? '#e50914' : 'rgba(255,255,255,0.2)' ?>; background: <?= ($index === 0) ? '#e50914' : '#141414' ?>; color: #fff; transition: 0.2s;">
+                <button class="genre-filter-btn" data-genre-filter="<?= htmlspecialchars($gn, ENT_QUOTES, 'UTF-8') ?>" style="padding: 8px 16px; border-radius: 20px; font-size: 13px; cursor: pointer; white-space: nowrap; border: 1px solid <?= ($index === 0) ? '#e50914' : 'rgba(255,255,255,0.2)' ?>; background: <?= ($index === 0) ? '#e50914' : '#141414' ?>; color: #fff; transition: 0.2s;">
                     <?= htmlspecialchars($gn) ?>
                 </button>
             <?php endforeach; ?>
@@ -147,7 +153,8 @@ if ($featured_movie) {
                     $rating = !empty($m['rating']) ? (float)$m['rating'] : 4.5;
                     $primary_genre = trim(explode('/', str_replace(',', '/', (string)$m['genre']))[0]);
                     $movie_status = strtolower(trim((string)($m['status'] ?? '')));
-                    $is_coming_soon = in_array($movie_status, ['coming_soon', 'coming soon', 'upcoming', 'pre_order', 'pre-order'], true);
+                    $is_coming_soon = in_array($movie_status, ['coming_soon', 'coming soon', 'coming-soon', 'upcoming', 'pre_order', 'pre-order'], true)
+                        || (!empty($m['release_date']) && $m['release_date'] > date('Y-m-d'));
                     $release_label = '';
                     if ($is_coming_soon && !empty($m['release_date'])) {
                         $release_timestamp = strtotime($m['release_date']);
@@ -156,7 +163,7 @@ if ($featured_movie) {
                         }
                     }
                 ?>
-                    <div class="movie-card" data-title="<?= strtolower(htmlspecialchars($m['title'])) ?>" data-genre="<?= strtolower(htmlspecialchars($m['genre'])) ?>" style="background: #141414; border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column;">
+                    <div class="movie-card" data-title="<?= htmlspecialchars(strtolower((string)$m['title']), ENT_QUOTES, 'UTF-8') ?>" data-genre="<?= htmlspecialchars(strtolower((string)$m['genre']), ENT_QUOTES, 'UTF-8') ?>" style="background: #141414; border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column;">
                         <div class="movie-poster-wrap" style="position: relative; height: 360px; overflow: hidden;">
                             <img class="movie-poster-image" src="<?= htmlspecialchars($poster, ENT_QUOTES, 'UTF-8') ?>" alt="<?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>" style="width: 100%; height: 100%; object-fit: cover;" onerror="this.onerror=null;this.src='assets/images/movie-poster-placeholder.svg'">
                             
@@ -189,7 +196,7 @@ if ($featured_movie) {
                                 
                                 <div style="display: flex; gap: 6px;">
                                     <?php if(!empty($m['trailer_url'])): ?>
-                                        <button onclick="openTrailer('<?= addslashes(htmlspecialchars($m['title'])) ?>', '<?= htmlspecialchars($m['trailer_url']) ?>')" style="background: #1f1f1f; border: 1px solid rgba(255,255,255,0.2); color: #fff; padding: 6px 10px; border-radius: 6px; cursor: pointer;" title="Watch Trailer">
+                                        <button type="button" data-trailer-title="<?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>" data-trailer-url="<?= htmlspecialchars($m['trailer_url'], ENT_QUOTES, 'UTF-8') ?>" style="background: #1f1f1f; border: 1px solid rgba(255,255,255,0.2); color: #fff; padding: 6px 10px; border-radius: 6px; cursor: pointer;" title="Watch Trailer">
                                             <i class="fa-solid fa-play" style="color: #e50914;"></i>
                                         </button>
                                     <?php endif; ?>
@@ -204,7 +211,7 @@ if ($featured_movie) {
             <?php else: ?>
                 <div style="grid-column: 1/-1; text-align: center; padding: 60px 20px; background: #141414; border-radius: 12px;">
                     <i class="fa-solid fa-film" style="font-size: 40px; color: #555; margin-bottom: 12px;"></i>
-                    <h3 style="color: #fff;">No Movies Currently Showing</h3>
+                    <h3 style="color: #fff;">No Movies Available</h3>
                 </div>
             <?php endif; ?>
         </div>
@@ -337,21 +344,7 @@ function closeClientLoginModal() {
     document.getElementById('clientLoginModal').style.display = 'none';
 }
 
-window.addEventListener('DOMContentLoaded', (event) => {
-    if (navigator.geolocation) {
-        navigator.geolocation.getCurrentPosition(
-            function(position) {
-                checkAndShowLoginPopup();
-            },
-            function(error) {
-                checkAndShowLoginPopup();
-            },
-            { timeout: 10000 }
-        );
-    } else {
-        checkAndShowLoginPopup();
-    }
-});
+window.addEventListener('DOMContentLoaded', checkAndShowLoginPopup);
 
 function checkAndShowLoginPopup() {
     if (!isLoggedIn) {
@@ -373,6 +366,16 @@ function filterGenre(genre, btnElement) {
     btnElement.style.borderColor = '#e50914';
     filterMovies();
 }
+
+document.querySelectorAll('.genre-filter-btn').forEach((button) => {
+    button.addEventListener('click', () => filterGenre(button.dataset.genreFilter, button));
+});
+
+document.getElementById('movieSearch').addEventListener('input', filterMovies);
+
+document.querySelectorAll('[data-trailer-url]').forEach((button) => {
+    button.addEventListener('click', () => openTrailer(button.dataset.trailerTitle, button.dataset.trailerUrl));
+});
 
 function filterMovies() {
     let query = document.getElementById('movieSearch').value.toLowerCase().trim();
@@ -407,11 +410,33 @@ function openTrailer(title, url) {
     let iframe = document.getElementById('trailerIframe');
     let titleEl = document.getElementById('trailerTitle');
     
-    let embedUrl = url;
-    if (url.includes('watch?v=')) {
-        embedUrl = url.replace('watch?v=', 'embed/');
-    } else if (url.includes('youtu.be/')) {
-        embedUrl = url.replace('youtu.be/', 'www.youtube.com/embed/');
+    let parsedUrl;
+    try {
+        parsedUrl = new URL(url, window.location.href);
+    } catch (error) {
+        console.error('Invalid trailer URL:', error);
+        return;
+    }
+
+    if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+        console.error('Trailer URL must use HTTP or HTTPS.');
+        return;
+    }
+
+    let embedUrl = parsedUrl.href;
+    const youtubeHosts = ['youtube.com', 'www.youtube.com', 'm.youtube.com'];
+    let videoId = '';
+    if (parsedUrl.hostname === 'youtu.be') {
+        videoId = parsedUrl.pathname.split('/').filter(Boolean)[0] || '';
+    } else if (youtubeHosts.includes(parsedUrl.hostname)) {
+        if (parsedUrl.pathname === '/watch') {
+            videoId = parsedUrl.searchParams.get('v') || '';
+        } else {
+            videoId = parsedUrl.pathname.match(/^\/(?:embed|shorts)\/([^/?]+)/)?.[1] || '';
+        }
+    }
+    if (videoId) {
+        embedUrl = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}`;
     }
 
     titleEl.innerText = title + ' - Official Trailer';
