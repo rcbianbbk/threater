@@ -68,12 +68,55 @@
     </div>
 </footer>
 
+<style>
+    #cinemaChatWidget { position:fixed; right:24px; bottom:24px; z-index:2147483647; font-family:inherit; }
+    #chatToggleBtn { display:grid; width:60px; height:60px; place-items:center; padding:0; border:2px solid rgba(255,215,0,.4); border-radius:50%; background:linear-gradient(135deg,#e50914,#b20710); box-shadow:0 6px 25px rgba(229,9,20,.55); cursor:pointer; transition:transform .2s,box-shadow .2s; }
+    #chatToggleBtn:hover { transform:translateY(-2px); box-shadow:0 9px 28px rgba(229,9,20,.7); }
+    #chatToggleBtn svg { width:36px; height:36px; fill:#fff; }
+    #chatWindow { position:absolute; right:0; bottom:74px; display:none; width:min(380px,calc(100vw - 32px)); height:min(580px,calc(100dvh - 112px)); min-height:420px; flex-direction:column; overflow:hidden; border:1px solid rgba(229,9,20,.32); border-radius:16px; background:#0b0c10; box-shadow:0 18px 50px rgba(0,0,0,.75); }
+    .concierge-header { display:flex; flex:0 0 auto; align-items:center; justify-content:space-between; padding:14px 16px; border-bottom:1px solid rgba(229,9,20,.45); background:linear-gradient(135deg,#1d1d21,#0c0c0e); }
+    .concierge-brand { display:flex; align-items:center; gap:11px; }
+    .concierge-brand-icon { display:grid; width:36px; height:36px; place-items:center; border-radius:50%; background:#e50914; color:#fff; box-shadow:0 0 14px rgba(229,9,20,.4); }
+    .concierge-brand h2 { margin:0; color:#fff; font-size:14px; font-weight:750; }
+    .concierge-brand small { display:block; margin-top:3px; color:#ffd700; font-size:10px; }
+    .concierge-close { display:grid; width:34px; height:34px; place-items:center; border:0; border-radius:8px; background:transparent; color:#aaa; font-size:17px; cursor:pointer; }
+    .concierge-close:hover { background:rgba(255,255,255,.07); color:#fff; }
+    #chatMessages { display:flex; flex:1 1 auto; flex-direction:column; gap:10px; min-height:0; padding:14px; overflow-y:auto; background:radial-gradient(ellipse at top left,rgba(229,9,20,.055),transparent 55%),#0c0d11; color:#f1f1f1; font-size:12px; }
+    .concierge-message { max-width:88%; padding:10px 12px; border-radius:12px; line-height:1.55; overflow-wrap:anywhere; white-space:pre-wrap; }
+    .concierge-message.bot { align-self:flex-start; border:1px solid rgba(229,9,20,.24); border-left:3px solid #e50914; border-top-left-radius:4px; background:#1b1d23; color:#e7e7e7; }
+    .concierge-message.user { align-self:flex-end; border:1px solid rgba(255,100,100,.25); border-bottom-right-radius:4px; background:linear-gradient(135deg,#f12732,#b20710); color:#fff; box-shadow:0 4px 14px rgba(229,9,20,.16); }
+    .concierge-thinking { display:flex; align-items:center; gap:8px; color:#c3c4ca; font-style:italic; }
+    .concierge-thinking-dots { display:inline-flex; gap:3px; }
+    .concierge-thinking-dots i { width:4px; height:4px; border-radius:50%; background:#ef4444; animation:conciergePulse 1s infinite ease-in-out; }
+    .concierge-thinking-dots i:nth-child(2) { animation-delay:.15s; }
+    .concierge-thinking-dots i:nth-child(3) { animation-delay:.3s; }
+    @keyframes conciergePulse { 0%,60%,100% { opacity:.35; transform:translateY(0); } 30% { opacity:1; transform:translateY(-3px); } }
+    .concierge-quick-replies { display:flex; flex:0 0 auto; flex-direction:column; gap:5px; max-height:158px; padding:9px 11px; overflow-y:auto; border-top:1px solid rgba(255,255,255,.06); background:#121317; }
+    .concierge-quick-replies button { padding:7px 9px; border:1px solid rgba(229,9,20,.24); border-radius:8px; background:#1b1c21; color:#e9e9eb; font-family:inherit; font-size:10.5px; font-weight:500; line-height:1.35; text-align:left; cursor:pointer; transition:border-color .18s,background .18s; }
+    .concierge-quick-replies button:hover { border-color:rgba(229,9,20,.65); background:#25262c; }
+    .concierge-quick-replies button:disabled { opacity:.5; cursor:wait; }
+    .concierge-input-form { display:flex; flex:0 0 auto; align-items:center; gap:8px; padding:10px 11px; border-top:1px solid rgba(255,255,255,.08); background:#090a0d; }
+    .concierge-input-form input { width:100%; min-width:0; min-height:40px; padding:9px 12px; border:1px solid rgba(255,255,255,.12); border-radius:20px; outline:none; background:#17181d; color:#fff; font:inherit; font-size:12px; }
+    .concierge-input-form input:focus { border-color:rgba(229,9,20,.7); box-shadow:0 0 0 3px rgba(229,9,20,.1); }
+    .concierge-input-form input::placeholder { color:#85858d; }
+    .concierge-send { display:grid; width:40px; height:40px; flex:0 0 40px; place-items:center; border:0; border-radius:50%; background:#e50914; color:#fff; cursor:pointer; transition:background .18s,transform .18s; }
+    .concierge-send:hover { transform:translateY(-1px); background:#f21a25; }
+    .concierge-send:disabled { opacity:.55; cursor:wait; transform:none; }
+    @media (max-width:480px) {
+        #cinemaChatWidget { right:16px; bottom:16px; }
+        #chatWindow { right:-4px; bottom:72px; width:calc(100vw - 24px); height:min(600px,calc(100dvh - 96px)); min-height:390px; }
+        .concierge-quick-replies { max-height:150px; }
+    }
+    @media (prefers-reduced-motion:reduce) {
+        #chatToggleBtn, .concierge-quick-replies button, .concierge-send { transition:none; }
+        .concierge-thinking-dots i { animation:none; }
+    }
+</style>
+
 <!-- Cinematic Theater Chat Widget -->
-<div id="cinemaChatWidget" style="position: fixed; bottom: 25px; right: 25px; z-index: 2147483647; font-family: inherit;">
-    
-    <!-- Bot Toggle Button -->
-    <button id="chatToggleBtn" type="button" onclick="toggleChatWindow()" style="width: 60px; height: 60px; border-radius: 50%; background: linear-gradient(135deg, #e50914, #b20710); border: 2px solid rgba(255,215,0,0.4); cursor: pointer; box-shadow: 0 6px 25px rgba(229,9,20,0.6); display: flex; align-items: center; justify-content: center; pointer-events: auto; padding: 0; transition: transform 0.2s;">
-        <svg viewBox="0 0 100 100" style="width: 36px; height: 36px; fill: #ffffff;">
+<div id="cinemaChatWidget">
+    <button id="chatToggleBtn" type="button" aria-label="Open CineWorld Concierge" aria-expanded="false" aria-controls="chatWindow">
+        <svg viewBox="0 0 100 100" aria-hidden="true">
             <circle cx="50" cy="18" r="5"></circle>
             <line x1="50" y1="23" x2="50" y2="33" stroke="#ffffff" stroke-width="4"></line>
             <path d="M 25 38 C 25 35, 75 35, 75 38 C 85 45, 88 65, 75 75 C 65 82, 35 82, 25 75 C 12 65, 15 45, 25 38 Z"></path>
@@ -85,116 +128,132 @@
         </svg>
     </button>
 
-    <!-- Chat Window -->
-    <div id="chatWindow" style="display: none; width: 380px; height: 540px; background: #141414; border: 1px solid rgba(229,9,20,0.3); border-radius: 16px; flex-direction: column; overflow: hidden; box-shadow: 0 15px 40px rgba(0,0,0,0.9); position: absolute; bottom: 75px; right: 0; z-index: 2147483647;">
-        
-        <!-- Header: Curtain / Cinema Theme -->
-        <div style="padding: 16px; background: linear-gradient(135deg, #1f1f1f, #0c0c0c); border-bottom: 2px solid #e50914; display: flex; align-items: center; justify-content: space-between;">
-            <div style="display: flex; align-items: center; gap: 12px;">
-                <div style="width: 36px; height: 36px; background: #e50914; border-radius: 50%; display: flex; align-items: center; justify-content: center; box-shadow: 0 0 10px rgba(229,9,20,0.5);">
-                    <svg viewBox="0 0 100 100" style="width: 20px; height: 20px; fill: #ffffff;">
-                        <circle cx="50" cy="18" r="5"></circle>
-                        <line x1="50" y1="23" x2="50" y2="33" stroke="#ffffff" stroke-width="4"></line>
-                        <path d="M 25 38 C 25 35, 75 35, 75 38 C 85 45, 88 65, 75 75 C 65 82, 35 82, 25 75 C 12 65, 15 45, 25 38 Z"></path>
-                        <path d="M 32 46 C 32 43, 68 43, 68 46 C 72 53, 72 61, 68 68 C 68 71, 32 71, 32 68 C 28 61, 28 53, 32 46 Z" fill="#141414"></path>
-                        <circle cx="43" cy="57" r="5" fill="#ffd700"></circle>
-                        <circle cx="57" cy="57" r="5" fill="#ffd700"></circle>
-                    </svg>
-                </div>
+    <section id="chatWindow" aria-label="CineWorld Concierge chat" aria-hidden="true">
+        <header class="concierge-header">
+            <div class="concierge-brand">
+                <span class="concierge-brand-icon"><i class="fa-solid fa-robot" aria-hidden="true"></i></span>
                 <div>
-                    <h4 style="font-size: 15px; color: #fff; margin: 0; font-weight: 700; letter-spacing: 0.5px;">CineWorld Concierge</h4>
-                    <span style="font-size: 11px; color: #ffd700;"><i class="fa-solid fa-star" style="font-size: 8px;"></i> VIP Box Office Support</span>
+                    <h2>CineWorld Concierge</h2>
+                    <small><i class="fa-solid fa-star" aria-hidden="true"></i> VIP Box Office Support</small>
                 </div>
             </div>
-            <button type="button" onclick="toggleChatWindow()" style="background: transparent; border: none; color: #aaa; font-size: 18px; cursor: pointer; pointer-events: auto; transition: color 0.2s;" onmouseover="this.style.color='#fff'" onmouseout="this.style.color='#aaa'"><i class="fa-solid fa-xmark"></i></button>
+            <button type="button" class="concierge-close" id="chatCloseBtn" aria-label="Close chat"><i class="fa-solid fa-xmark"></i></button>
+        </header>
+
+        <div id="chatMessages" role="log" aria-live="polite" aria-relevant="additions text">
+            <div class="concierge-message bot">🎬 Welcome to Cinema World! / सिनेमा वर्ल्डमा स्वागत छ!
+How can I help you today? / आज म तपाईंलाई कसरी मद्दत गर्न सक्छु?</div>
         </div>
 
-        <!-- Messages Area -->
-        <div id="chatMessages" style="flex: 1; padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; font-size: 13px; color: #e5e5e5; background: #0c0c0c;">
-            <div style="background: #1f1f1f; border-left: 3px solid #e50914; padding: 12px 14px; border-radius: 0 12px 12px 12px; max-width: 90%; align-self: flex-start; line-height: 1.6; box-shadow: 0 4px 12px rgba(0,0,0,0.5);">
-                🎬 <strong>Welcome to Cinema World!</strong><br>How can we help you today?<br><small style="color:#b3b3b3;">Tap a question below for an instant answer:</small>
-            </div>
+        <div class="concierge-quick-replies" role="group" aria-label="Quick questions">
+            <button type="button" data-question="Now Showing / अहिले हलमा के चलिरहेको छ?">🎬 Now Showing / अहिले हलमा के चलिरहेको छ?</button>
+            <button type="button" data-question="Ticket Prices / टिकटको मूल्य कति हो?">🎫 Ticket Prices / टिकटको मूल्य कति हो?</button>
+            <button type="button" data-question="How to Book / अनलाइन टिकट कसरी बुक गर्ने?">🎟️ How to Book / अनलाइन टिकट कसरी बुक गर्ने?</button>
+            <button type="button" data-question="Payment Methods / भुक्तानी कसरी गर्ने?">💳 Payment Methods / भुक्तानी कसरी गर्ने?</button>
+            <button type="button" data-question="Refund &amp; Cancellation / टिकट रद्द हुन्छ कि हुन्न?">❌ Refund &amp; Cancellation / टिकट रद्द हुन्छ कि हुन्न?</button>
         </div>
 
-        <!-- Preset Interactive Buttons (Theater Red/Dark Theme) -->
-        <div style="padding: 12px; background: #141414; border-top: 1px solid rgba(255,255,255,0.08); display: flex; flex-direction: column; gap: 6px; max-height: 210px; overflow-y: auto;">
-            
-            <button type="button" onclick="askQuestion('showing')" style="background: #1f1f1f; border: 1px solid rgba(229,9,20,0.3); color: #fff; padding: 8px 12px; border-radius: 8px; font-size: 11.5px; text-align: left; cursor: pointer; pointer-events: auto; transition: background 0.2s;" onmouseover="this.style.background='#2a2a2a'" onmouseout="this.style.background='#1f1f1f'">
-                🎬 Now Showing
-            </button>
-            
-            <button type="button" onclick="askQuestion('price')" style="background: #1f1f1f; border: 1px solid rgba(229,9,20,0.3); color: #fff; padding: 8px 12px; border-radius: 8px; font-size: 11.5px; text-align: left; cursor: pointer; pointer-events: auto; transition: background 0.2s;" onmouseover="this.style.background='#2a2a2a'" onmouseout="this.style.background='#1f1f1f'">
-                🎫 Ticket Prices
-            </button>
-            
-            <button type="button" onclick="askQuestion('booking')" style="background: #1f1f1f; border: 1px solid rgba(229,9,20,0.3); color: #fff; padding: 8px 12px; border-radius: 8px; font-size: 11.5px; text-align: left; cursor: pointer; pointer-events: auto; transition: background 0.2s;" onmouseover="this.style.background='#2a2a2a'" onmouseout="this.style.background='#1f1f1f'">
-                🎟️ How to Book
-            </button>
-
-            <button type="button" onclick="askQuestion('payment')" style="background: #1f1f1f; border: 1px solid rgba(229,9,20,0.3); color: #fff; padding: 8px 12px; border-radius: 8px; font-size: 11.5px; text-align: left; cursor: pointer; pointer-events: auto; transition: background 0.2s;" onmouseover="this.style.background='#2a2a2a'" onmouseout="this.style.background='#1f1f1f'">
-                💳 Payment Methods
-            </button>
-
-            <button type="button" onclick="askQuestion('cancel')" style="background: #1f1f1f; border: 1px solid rgba(229,9,20,0.3); color: #fff; padding: 8px 12px; border-radius: 8px; font-size: 11.5px; text-align: left; cursor: pointer; pointer-events: auto; transition: background 0.2s;" onmouseover="this.style.background='#2a2a2a'" onmouseout="this.style.background='#1f1f1f'">
-                ❌ Refund & Cancellation
-            </button>
-
-            <button type="button" onclick="askQuestion('snacks')" style="background: #1f1f1f; border: 1px solid rgba(229,9,20,0.3); color: #fff; padding: 8px 12px; border-radius: 8px; font-size: 11.5px; text-align: left; cursor: pointer; pointer-events: auto; transition: background 0.2s;" onmouseover="this.style.background='#2a2a2a'" onmouseout="this.style.background='#1f1f1f'">
-                🍿 Food & Snacks
-            </button>
-            
-            <button type="button" onclick="askQuestion('location')" style="background: #1f1f1f; border: 1px solid rgba(229,9,20,0.3); color: #fff; padding: 8px 12px; border-radius: 8px; font-size: 11.5px; text-align: left; cursor: pointer; pointer-events: auto; transition: background 0.2s;" onmouseover="this.style.background='#2a2a2a'" onmouseout="this.style.background='#1f1f1f'">
-                📍 Location
-            </button>
-
-        </div>
-    </div>
+        <form class="concierge-input-form" id="conciergeForm">
+            <input id="chatInput" type="text" maxlength="2000" autocomplete="off" placeholder="Ask us anything… / केही सोध्नुहोस्…" aria-label="Chat message">
+            <button class="concierge-send" id="chatSendBtn" type="submit" aria-label="Send message"><i class="fa-solid fa-paper-plane" aria-hidden="true"></i></button>
+        </form>
+    </section>
 </div>
 
 <script>
-function toggleChatWindow() {
-    let win = document.getElementById('chatWindow');
-    if (win.style.display === 'none' || win.style.display === '') {
-        win.style.display = 'flex';
-    } else {
-        win.style.display = 'none';
-    }
-}
+(() => {
+    const widget = document.getElementById('cinemaChatWidget');
+    const chatWindow = document.getElementById('chatWindow');
+    const toggleButton = document.getElementById('chatToggleBtn');
+    const closeButton = document.getElementById('chatCloseBtn');
+    const messagesElement = document.getElementById('chatMessages');
+    const form = document.getElementById('conciergeForm');
+    const input = document.getElementById('chatInput');
+    const sendButton = document.getElementById('chatSendBtn');
+    const quickReplyButtons = Array.from(document.querySelectorAll('.concierge-quick-replies [data-question]'));
+    const conversationHistory = [];
+    let waitingForReply = false;
 
-function askQuestion(type) {
-    let container = document.getElementById('chatMessages');
-    let userText = '';
-    let botReply = '';
-
-    if (type === 'showing') {
-        userText = '🎬 Now Showing';
-        botReply = 'We have blockbuster movies playing on our 4K Laser and Dolby Atmos screens. Browse the Now Showing section on the home page.';
-    } else if (type === 'price') {
-        userText = '🎫 Ticket Prices';
-        botReply = 'Ticket prices range from Rs. 250 to Rs. 600, depending on the seat type (Standard, VIP Recliner, or IMAX).';
-    } else if (type === 'booking') {
-        userText = '🎟️ How to Book';
-        botReply = 'Choose a movie and showtime, select your seats, and complete payment with eSewa or Khalti to receive your digital ticket.';
-    } else if (type === 'payment') {
-        userText = '💳 Payment Methods';
-        botReply = 'Pay securely with eSewa, Khalti, or supported mobile banking gateways.';
-    } else if (type === 'cancel') {
-        userText = '❌ Refund & Cancellation';
-        botReply = 'When a booking is cancelled by the theater, its payment status is updated to Refunded and the seats become available again.';
-    } else if (type === 'snacks') {
-        userText = '🍿 Food & Snacks';
-        botReply = 'Outside food is not permitted. Enjoy freshly popped popcorn, cold drinks, and snacks from our concession stand.';
-    } else if (type === 'location') {
-        userText = '📍 Location';
-        botReply = 'Our cinema is located at Durbar Marg, Kathmandu, Nepal.';
+    function setChatOpen(open) {
+        chatWindow.style.display = open ? 'flex' : 'none';
+        chatWindow.setAttribute('aria-hidden', String(!open));
+        toggleButton.setAttribute('aria-expanded', String(open));
+        toggleButton.setAttribute('aria-label', open ? 'Close CineWorld Concierge' : 'Open CineWorld Concierge');
+        if (open) input.focus();
     }
 
-    container.innerHTML += `<div style="background: #e50914; padding: 10px 14px; border-radius: 12px 0 12px 12px; max-width: 90%; align-self: flex-end; line-height: 1.5; color: #fff; box-shadow: 0 4px 12px rgba(0,0,0,0.5);">${userText}</div>`;
-    container.scrollTop = container.scrollHeight;
+    function appendMessage(role, text, extraClass) {
+        const bubble = document.createElement('div');
+        bubble.className = `concierge-message ${role}${extraClass ? ' ' + extraClass : ''}`;
+        bubble.textContent = text;
+        messagesElement.appendChild(bubble);
+        messagesElement.scrollTop = messagesElement.scrollHeight;
+        return bubble;
+    }
 
-    setTimeout(() => {
-        container.innerHTML += `<div style="background: #1f1f1f; border-left: 3px solid #e50914; padding: 10px 14px; border-radius: 0 12px 12px 12px; max-width: 90%; align-self: flex-start; line-height: 1.5; color: #e5e5e5; box-shadow: 0 4px 12px rgba(0,0,0,0.5);">${botReply}</div>`;
-        container.scrollTop = container.scrollHeight;
-    }, 400);
-}
+    function setWaiting(waiting) {
+        waitingForReply = waiting;
+        sendButton.disabled = waiting;
+        input.disabled = waiting;
+        quickReplyButtons.forEach((button) => { button.disabled = waiting; });
+    }
+
+    async function sendMessage(message) {
+        const text = message.trim();
+        if (!text || waitingForReply) return;
+
+        appendMessage('user', text);
+        conversationHistory.push({ role: 'user', content: text });
+        if (conversationHistory.length > 20) conversationHistory.splice(0, 2);
+        setWaiting(true);
+
+        const typing = appendMessage('bot', 'Thinking... / सोच्दैछ...', 'concierge-thinking');
+        const dots = document.createElement('span');
+        dots.className = 'concierge-thinking-dots';
+        dots.setAttribute('aria-hidden', 'true');
+        dots.innerHTML = '<i></i><i></i><i></i>';
+        typing.appendChild(dots);
+        input.value = '';
+
+        try {
+            const response = await fetch('ai_concierge.php', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                body: JSON.stringify({ messages: conversationHistory.slice(-20) })
+            });
+            const data = await response.json();
+            if (!response.ok || !data || typeof data.reply !== 'string' || !data.reply.trim()) {
+                throw new Error('The concierge returned an invalid response.');
+            }
+            conversationHistory.push({ role: 'assistant', content: data.reply });
+            typing.remove();
+            appendMessage('bot', data.reply);
+        } catch (error) {
+            typing.remove();
+            const fallback = 'English: Sorry, I could not reach the concierge just now. Please try again or contact our box office.\nनेपाली: माफ गर्नुहोस्, अहिले कन्सियर्जमा जडान हुन सकेन। फेरि प्रयास गर्नुहोस् वा बक्स अफिसमा सम्पर्क गर्नुहोस्।';
+            conversationHistory.push({ role: 'assistant', content: fallback });
+            appendMessage('bot', fallback);
+        } finally {
+            setWaiting(false);
+            input.focus();
+        }
+    }
+
+    toggleButton.addEventListener('click', () => setChatOpen(chatWindow.getAttribute('aria-hidden') === 'true'));
+    closeButton.addEventListener('click', () => setChatOpen(false));
+    form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        const message = input.value;
+        sendMessage(message);
+    });
+    quickReplyButtons.forEach((button) => {
+        button.addEventListener('click', () => sendMessage(button.dataset.question || button.textContent));
+    });
+    document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && chatWindow.getAttribute('aria-hidden') === 'false') {
+            setChatOpen(false);
+            toggleButton.focus();
+        }
+    });
+})();
 </script>

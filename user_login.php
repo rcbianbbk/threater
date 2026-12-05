@@ -18,6 +18,9 @@ $error_messages = [
     'account_unavailable' => 'This account is no longer available. Please contact the theater administrator.',
 ];
 $error = $error_messages[$_GET['error'] ?? ''] ?? '';
+$success = (($_GET['reset'] ?? '') === 'success')
+    ? 'Your password has been updated. Sign in with your new password.'
+    : '';
 $redirect = trim((string)($_GET['redirect'] ?? 'index.php'));
 $redirect_parts = parse_url($redirect);
 if ($redirect === '' || $redirect_parts === false || !empty($redirect_parts['scheme'])
@@ -107,6 +110,11 @@ if (isset($_POST['login'])) {
                 <i class="fa-solid fa-circle-check"></i> <?= $_SESSION['success_msg']; unset($_SESSION['success_msg']); ?>
             </div>
         <?php endif; ?>
+        <?php if ($success !== ''): ?>
+            <div class="alert alert-success" role="status">
+                <i class="fa-solid fa-circle-check"></i> <?= htmlspecialchars($success, ENT_QUOTES, 'UTF-8') ?>
+            </div>
+        <?php endif; ?>
 
         <?php if(!empty($error)): ?>
             <div class="alert alert-danger">
@@ -129,6 +137,9 @@ if (isset($_POST['login'])) {
                     <button type="button" onclick="togglePassVisibility('loginPassword', this)" style="position: absolute; right: 14px; top: 50%; transform: translateY(-50%); background: none; border: none; color: var(--text-dim); cursor: pointer;">
                         <i class="fa-regular fa-eye"></i>
                     </button>
+                </div>
+                <div style="margin-top:8px; text-align:right; font-size:12px;">
+                    <a href="forgot_password.php" style="color:var(--accent); font-weight:650;">Forgot password?</a>
                 </div>
             </div>
 

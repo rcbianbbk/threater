@@ -1,0 +1,154 @@
+<?php
+function passwordResetSmtpRead($socket) {
+    $response = '';
+    do {
+        $line = fgets($socket, 520);
+        if ($line === false) {
+            throw new RuntimeException('The SMTP server closed the connection.');
+        }
+        $response .= $line;
+    } while (strlen($line) >= 4 && $line[3] === '-');
+
+    if (preg_match('/^(\d{3})/', $response, $matches) !== 1) {
+        throw new RuntimeException('The SMTP server returned an invalid response.');
+    }
+
+    return (int)$matches[1];
+}
+
+function passwordResetSmtpWrite($socket, $data) {
+    $offset = 0;
+    $length = strlen($data);
+    while ($offset < $length) {
+        $written = fwrite($socket, substr($data, $offset));
+        if ($written === false || $written === 0) {
+            throw new RuntimeException('Unable to write to the SMTP server.');
+        }
+        $offset += $written;
+    }
+}
+
+function passwordResetSmtpCommand($socket, $command, $expectedStatus) {
+    passwordResetSmtpWrite($socket, $command . "\r\n");
+    $status = passwordResetSmtpRead($socket);
+    if ($status !== $expectedStatus) {
+        throw new RuntimeException('The SMTP server rejected a mail command.');
+    }
+}
+
+function passwordResetSendSmtp($recipient, $otp) {
+    $host = trim((string)(getenv('SMTP_HOST') ?: ''));
+    $port = filter_var(getenv('SMTP_PORT') ?: '587', FILTER_VALIDATE_INT, [
+        'options' => ['min_range' => 1, 'max_range' => 65535],
+    ]);
+    $encryption = strtolower(trim((string)(getenv('SMTP_ENCRYPTION') ?: 'tls')));
+    $username = trim((string)(getenv('SMTP_USERNAME') ?: ''));
+    $password = (string)(getenv('SMTP_PASSWORD') ?: '');
+    $fromEmail = trim((string)(getenv('SMTP_FROM_EMAIL') ?: $username));
+    $fromName = trim((string)(getenv('SMTP_FROM_NAME') ?: 'Cinema World'));
+
+    if ($host === '' || $port === false
+        || !in_array($encryption, ['tls', 'ssl', 'none'], true)
+        || !filter_var($fromEmail, FILTER_VALIDATE_EMAIL)
+        || !filter_var($recipient, FILTER_VALIDATE_EMAIL)
+        || preg_match('/[\r\n]/', $host . $fromName) === 1
+        || ($username !== '' && $password === '')
+        || ($username !== '' && $encryption === 'none')) {
+        throw new RuntimeException('SMTP settings are incomplete or invalid.');
+    }
+
+    $serverName = preg_replace('/[^A-Za-z0-9.-]/', '', (string)($_SERVER['SERVER_NAME'] ?? 'localhost'));
+    $serverName = $serverName !== '' ? $serverName : 'localhost';
+    $sslContext = stream_context_create([
+        'ssl' => [
+            'verify_peer' => true,
+            'verify_peer_name' => true,
+            'allow_self_signed' => false,
+            'peer_name' => $host,
+        ],
+    ]);
+    $transport = $encryption === 'ssl' ? 'ssl://' : 'tcp://';
+    $socket = @stream_socket_client(
+        $transport . $host . ':' . $port,
+        $errorNumber,
+        $errorMessage,
+        10,
+        STREAM_CLIENT_CONNECT,
+        $sslContext
+    );
+    if ($socket === false) {
+        throw new RuntimeException('Unable to connect to the SMTP server.');
+    }
+
+    stream_set_timeout($socket, 10);
+    try {
+        if (passwordResetSmtpRead($socket) !== 220) {
+            throw new RuntimeException('The SMTP server did not greet the client.');
+        }
+        passwordResetSmtpCommand($socket, 'EHLO ' . $serverName, 250);
+
+        if ($encryption === 'tls') {
+            passwordResetSmtpCommand($socket, 'STARTTLS', 220);
+            if (stream_socket_enable_crypto($socket, true, STREAM_CRYPTO_METHOD_TLS_CLIENT) !== true) {
+                throw new RuntimeException('Unable to establish a secure SMTP connection.');
+            }
+            passwordResetSmtpCommand($socket, 'EHLO ' . $serverName, 250);
+        }
+
+        if ($username !== '') {
+            passwordResetSmtpCommand($socket, 'AUTH LOGIN', 334);
+            passwordResetSmtpCommand($socket, base64_encode($username), 334);
+            passwordResetSmtpCommand($socket, base64_encode($password), 235);
+        }
+
+        passwordResetSmtpCommand($socket, 'MAIL FROM:<' . $fromEmail . '>', 250);
+        passwordResetSmtpCommand($socket, 'RCPT TO:<' . $recipient . '>', 250);
+        passwordResetSmtpCommand($socket, 'DATA', 354);
+
+        $boundary = '=_CinemaWorld_' . bin2hex(random_bytes(12));
+        $encodedSubject = '=?UTF-8?B?' . base64_encode('Cinema World password reset code') . '?=';
+        $encodedFromName = '=?UTF-8?B?' . base64_encode($fromName) . '?=';
+        $plainBody = "Your one-time password reset code is: {$otp}\n\n"
+            . "This code expires in 15 minutes. If you did not request a password reset, you can ignore this message.";
+        $htmlBody = '<!doctype html><html lang="en"><body style="margin:0;padding:32px;background:#090d16;color:#e2e8f0;font-family:Arial,sans-serif;">'
+            . '<div style="max-width:480px;margin:auto;padding:28px;border:1px solid #293449;border-radius:16px;background:#111827;">'
+            . '<h1 style="margin:0 0 12px;color:#fff;font-size:22px;">Reset your password</h1>'
+            . '<p style="color:#cbd5e1;line-height:1.6;">Use this one-time code to reset your Cinema World password:</p>'
+            . '<p style="margin:24px 0;padding:16px;border-radius:10px;background:#1f2937;color:#fca5a5;text-align:center;font-size:30px;font-weight:700;letter-spacing:8px;">'
+            . htmlspecialchars($otp, ENT_QUOTES, 'UTF-8')
+            . '</p><p style="color:#94a3b8;line-height:1.6;">The code expires in 15 minutes. If you did not request this, you can ignore this email.</p>'
+            . '</div></body></html>';
+
+        $message = [
+            'Date: ' . gmdate('D, d M Y H:i:s') . ' +0000',
+            'From: ' . $encodedFromName . ' <' . $fromEmail . '>',
+            'To: <' . $recipient . '>',
+            'Subject: ' . $encodedSubject,
+            'MIME-Version: 1.0',
+            'Content-Type: multipart/alternative; boundary="' . $boundary . '"',
+            '',
+            '--' . $boundary,
+            'Content-Type: text/plain; charset=UTF-8',
+            'Content-Transfer-Encoding: base64',
+            '',
+            chunk_split(base64_encode($plainBody), 76, "\r\n"),
+            '--' . $boundary,
+            'Content-Type: text/html; charset=UTF-8',
+            'Content-Transfer-Encoding: base64',
+            '',
+            chunk_split(base64_encode($htmlBody), 76, "\r\n"),
+            '--' . $boundary . '--',
+            '',
+        ];
+        $messageData = implode("\r\n", $message);
+        passwordResetSmtpWrite($socket, $messageData . "\r\n.\r\n");
+        if (passwordResetSmtpRead($socket) !== 250) {
+            throw new RuntimeException('The SMTP server did not accept the email.');
+        }
+
+        passwordResetSmtpWrite($socket, "QUIT\r\n");
+        passwordResetSmtpRead($socket);
+    } finally {
+        fclose($socket);
+    }
+}

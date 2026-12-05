@@ -1,27 +1,30 @@
 <?php
 $page_title = "Admin Dashboard | Cine Premiere Pro";
-include 'db.php';
 date_default_timezone_set('Asia/Kathmandu');
 
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
-if (empty($_SESSION['admin']) && !(($_SESSION['admin_logged'] ?? false) === true && !empty($_SESSION['admin_user']))) {
+if (empty($_SESSION['admin'])) {
     header("Location: admin_login.php");
     exit();
 }
 
+include 'db.php';
+
 $msg = "";
 $err = "";
+$theater_capacity = 100; // total seats per show (change to match your seat map)
 $csrf_token = $_SESSION['admin_csrf_token'] ?? '';
 if (!is_string($csrf_token) || strlen($csrf_token) !== 64) {
     $csrf_token = bin2hex(random_bytes(32));
     $_SESSION['admin_csrf_token'] = $csrf_token;
 }
 
+$allowed_tabs = ['overviewTab', 'usersTab', 'moviesTab', 'bookingsTab', 'archiveTab', 'ticketsTab', 'reportsTab'];
 $active_tab = $_GET['tab'] ?? 'overviewTab';
-if (!in_array($active_tab, ['overviewTab', 'usersTab', 'moviesTab', 'bookingsTab', 'ticketsTab', 'reportsTab'], true)) {
+if (!in_array($active_tab, $allowed_tabs, true)) {
     $active_tab = 'overviewTab';
 }
 
@@ -32,9 +35,96 @@ if (isset($_SESSION['admin_flash']) && is_array($_SESSION['admin_flash'])) {
     unset($_SESSION['admin_flash']);
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && !hash_equals($csrf_token, (string)($_POST['csrf_token'] ?? ''))) {
+$submitted_csrf_token = $_POST['csrf_token'] ?? '';
+if ($_SERVER['REQUEST_METHOD'] === 'POST'
+    && (!is_string($submitted_csrf_token) || !hash_equals($csrf_token, $submitted_csrf_token))) {
     http_response_code(403);
     exit('Your session expired or this request could not be verified. Reload the page and try again.');
+}
+
+/* ---------- Archive, preorder, and expired-screening migrations ---------- */
+$migration_transaction_started = false;
+try {
+    if (!columnExists($conn, 'bookings', 'show_date')) {
+        $conn->query("ALTER TABLE bookings ADD COLUMN show_date DATE NULL");
+        $conn->query("UPDATE bookings SET show_date = DATE(booking_date) WHERE show_date IS NULL");
+    }
+    if (!columnExists($conn, 'bookings', 'cancelled_at')) {
+        $conn->query("ALTER TABLE bookings ADD COLUMN cancelled_at DATETIME NULL");
+    }
+    if (!columnExists($conn, 'bookings', 'archived_at')) {
+        $conn->query("ALTER TABLE bookings ADD COLUMN archived_at DATETIME NULL");
+    }
+    if (!columnExists($conn, 'movies', 'preorder_start_date')) {
+          $conn->query("ALTER TABLE movies ADD COLUMN preorder_start_date DATE NULL");
+    }
+
+    $conn->query("CREATE TABLE IF NOT EXISTS booking_archive LIKE bookings");
+
+    // Move previously flagged tickets out of the active bookings table.
+    $conn->query("UPDATE bookings
+        SET cancelled_at = COALESCE(cancelled_at, NOW()), archived_at = NOW()
+        WHERE archived_at IS NULL
+          AND (LOWER(TRIM(COALESCE(status, ''))) IN ('cancelled', 'canceled')
+               OR LOWER(TRIM(COALESCE(payment_status, ''))) IN ('refund', 'refunded'))");
+
+    $conn->begin_transaction();
+    $migration_transaction_started = true;
+    $conn->query("INSERT IGNORE INTO booking_archive SELECT * FROM bookings WHERE archived_at IS NOT NULL");
+    $conn->query("DELETE FROM bookings WHERE archived_at IS NOT NULL");
+    $conn->commit();
+    $migration_transaction_started = false;
+
+    $theater_timezone = new DateTimeZone('Asia/Kathmandu');
+    $theater_now = new DateTimeImmutable('now', $theater_timezone);
+    $today_date = $theater_now->format('Y-m-d');
+    $expired_stmt = $conn->prepare("
+          SELECT id, COALESCE(show_date, DATE(booking_date)) AS effective_show_date, show_time
+          FROM bookings
+          WHERE archived_at IS NULL
+            AND COALESCE(show_date, DATE(booking_date)) <= ?
+    ");
+    $expired_stmt->bind_param('s', $today_date);
+    $expired_stmt->execute();
+    $expired_candidates = $expired_stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $expired_stmt->close();
+
+    $expired_booking_ids = [];
+    foreach ($expired_candidates as $candidate) {
+          $show_date = (string)$candidate['effective_show_date'];
+          if ($show_date < $today_date
+              || ($show_date === $today_date && theaterShowtimeHasPassed($candidate['show_time'] ?? '', $theater_now) === true)) {
+              $expired_booking_ids[] = (int)$candidate['id'];
+          }
+    }
+
+    if ($expired_booking_ids) {
+          $conn->begin_transaction();
+          $migration_transaction_started = true;
+          $expire_stmt = $conn->prepare("UPDATE bookings SET status = 'Expired', archived_at = NOW() WHERE id = ?");
+          $archive_expired_stmt = $conn->prepare("INSERT IGNORE INTO booking_archive SELECT * FROM bookings WHERE id = ?");
+          $delete_expired_stmt = $conn->prepare("DELETE FROM bookings WHERE id = ?");
+          foreach ($expired_booking_ids as $expired_booking_id) {
+              $expire_stmt->bind_param('i', $expired_booking_id);
+              $expire_stmt->execute();
+              $archive_expired_stmt->bind_param('i', $expired_booking_id);
+              $archive_expired_stmt->execute();
+              $delete_expired_stmt->bind_param('i', $expired_booking_id);
+              $delete_expired_stmt->execute();
+              if ($delete_expired_stmt->affected_rows !== 1) {
+                  throw new RuntimeException('An expired booking could not be released.');
+              }
+          }
+          $conn->commit();
+          $migration_transaction_started = false;
+    }
+} catch (Throwable $migration_error) {
+    if ($migration_transaction_started) {
+          $conn->rollback();
+    }
+    error_log('Dashboard migration failed: ' . $migration_error->getMessage());
+    http_response_code(500);
+    exit('Dashboard data could not be prepared. Please check the server logs and try again.');
 }
 
 $protected_admin_user_ids = [];
@@ -77,6 +167,12 @@ function redirectAdminWithFlash($tab, $type, $message) {
     exit();
 }
 
+function countSeats($seat_string) {
+    $seat_string = trim((string)$seat_string);
+    return $seat_string === '' ? 0 : substr_count($seat_string, ',') + 1;
+}
+
+/* ---------- Customer: create ---------- */
 if (isset($_POST['create_user'])) {
     $name = trim((string)($_POST['name'] ?? ''));
     $email = strtolower(trim((string)($_POST['email'] ?? '')));
@@ -96,7 +192,7 @@ if (isset($_POST['create_user'])) {
         $transaction_started = true;
         $password_hash = password_hash($password, PASSWORD_DEFAULT);
         $username = theaterGenerateUsername($conn, $email);
-        $create_stmt = $conn->prepare("INSERT INTO users (name, username, email, phone, password, role, is_verified, account_status) VALUES (?, ?, ?, ?, ?, ?, 1, 'active')");
+        $create_stmt = $conn->prepare("INSERT INTO users (name, username, email, phone, password, role, is_verified, account_status, is_suspended) VALUES (?, ?, ?, ?, ?, ?, 1, 'active', 0)");
         $create_stmt->bind_param("ssssss", $name, $username, $email, $phone, $password_hash, $role);
         $create_stmt->execute();
         theaterLogAdminAction($conn, $admin_actor, 'create_customer', (int)$create_stmt->insert_id, $name, $email, 'role=' . $role);
@@ -115,6 +211,7 @@ if (isset($_POST['create_user'])) {
     }
 }
 
+/* ---------- Customer: update ---------- */
 if (isset($_POST['update_user'])) {
     $user_id = filter_var($_POST['user_id'] ?? null, FILTER_VALIDATE_INT);
     $name = trim((string)($_POST['name'] ?? ''));
@@ -156,8 +253,9 @@ if (isset($_POST['update_user'])) {
     try {
         $conn->begin_transaction();
         $transaction_started = true;
-        $update_stmt = $conn->prepare("UPDATE users SET name = ?, username = ?, email = ?, phone = ?, role = ?, is_verified = ?, account_status = ? WHERE id = ?");
-        $update_stmt->bind_param("sssssisi", $name, $username, $email, $phone, $role, $is_verified, $account_status, $user_id);
+        $is_suspended = $account_status === 'suspended' ? 1 : 0;
+        $update_stmt = $conn->prepare("UPDATE users SET name = ?, username = ?, email = ?, phone = ?, role = ?, is_verified = ?, account_status = ?, is_suspended = ? WHERE id = ?");
+        $update_stmt->bind_param("sssssisii", $name, $username, $email, $phone, $role, $is_verified, $account_status, $is_suspended, $user_id);
         $update_stmt->execute();
         $audit_action = strtolower(trim((string)$customer['account_status'])) === $account_status
             ? 'update_customer'
@@ -178,6 +276,7 @@ if (isset($_POST['update_user'])) {
     }
 }
 
+/* ---------- Customer: suspend / reactivate ---------- */
 if (isset($_POST['set_user_status'])) {
     $user_id = filter_var($_POST['user_id'] ?? null, FILTER_VALIDATE_INT);
     $account_status = strtolower(trim((string)($_POST['account_status'] ?? '')));
@@ -200,8 +299,9 @@ if (isset($_POST['set_user_status'])) {
     try {
         $conn->begin_transaction();
         $transaction_started = true;
-        $status_stmt = $conn->prepare("UPDATE users SET account_status = ? WHERE id = ?");
-        $status_stmt->bind_param("si", $account_status, $user_id);
+        $is_suspended = $account_status === 'suspended' ? 1 : 0;
+        $status_stmt = $conn->prepare("UPDATE users SET account_status = ?, is_suspended = ? WHERE id = ?");
+        $status_stmt->bind_param("sii", $account_status, $is_suspended, $user_id);
         $status_stmt->execute();
         theaterLogAdminAction($conn, $admin_actor, $account_status === 'suspended' ? 'suspend_customer' : 'reactivate_customer', $user_id, (string)$customer['name'], (string)$customer['email']);
         $conn->commit();
@@ -217,6 +317,7 @@ if (isset($_POST['set_user_status'])) {
     }
 }
 
+/* ---------- Customer: delete ---------- */
 if (isset($_POST['delete_user'])) {
     $user_id = filter_var($_POST['user_id'] ?? null, FILTER_VALIDATE_INT);
     if ($user_id === false || $user_id < 1) {
@@ -249,23 +350,18 @@ if (isset($_POST['delete_user'])) {
         }
 
         $booking_stmt = $conn->prepare("DELETE FROM bookings WHERE user_id = ?");
-        if (!$booking_stmt) {
-            throw new RuntimeException('Unable to prepare related booking cleanup.');
-        }
         $booking_stmt->bind_param("i", $user_id);
         $booking_stmt->execute();
 
+        $archived_booking_stmt = $conn->prepare("DELETE FROM booking_archive WHERE user_id = ?");
+        $archived_booking_stmt->bind_param("i", $user_id);
+        $archived_booking_stmt->execute();
+
         $notification_stmt = $conn->prepare("DELETE FROM notifications WHERE user_id = ?");
-        if (!$notification_stmt) {
-            throw new RuntimeException('Unable to prepare related notification cleanup.');
-        }
         $notification_stmt->bind_param("i", $user_id);
         $notification_stmt->execute();
 
         $delete_stmt = $conn->prepare("DELETE FROM users WHERE id = ?");
-        if (!$delete_stmt) {
-            throw new RuntimeException('Unable to prepare the customer account deletion.');
-        }
         $delete_stmt->bind_param("i", $user_id);
         $delete_stmt->execute();
         if ($delete_stmt->affected_rows !== 1) {
@@ -285,6 +381,7 @@ if (isset($_POST['delete_user'])) {
     }
 }
 
+/* ---------- Reports ---------- */
 if (isset($_POST['update_report'])) {
     $report_id = filter_var($_POST['report_id'] ?? null, FILTER_VALIDATE_INT);
     $report_status = trim((string)($_POST['report_status'] ?? ''));
@@ -332,8 +429,10 @@ if (isset($_POST['delete_report'])) {
     }
 }
 
-// Movie Add Logic
-if (isset($_POST['add_movie'])) {
+/* ---------- Movies: add / edit / delete ---------- */
+if (isset($_POST['add_movie']) || isset($_POST['edit_movie'])) {
+    $is_edit = isset($_POST['edit_movie']);
+    $movie_id = $is_edit ? filter_var($_POST['movie_id'] ?? null, FILTER_VALIDATE_INT) : 1;
     $title = trim((string)($_POST['title'] ?? ''));
     $genre = trim((string)($_POST['genre'] ?? ''));
     $duration = filter_var($_POST['duration'] ?? null, FILTER_VALIDATE_INT);
@@ -341,48 +440,8 @@ if (isset($_POST['add_movie'])) {
     $rating = filter_var($_POST['rating'] ?? null, FILTER_VALIDATE_FLOAT);
     $release_date = trim((string)($_POST['release_date'] ?? ''));
     $release_date = $release_date === '' ? null : $release_date;
-    $poster_image = trim((string)($_POST['poster_image'] ?? ''));
-    $description = trim((string)($_POST['description'] ?? ''));
-    $trailer_url = trim((string)($_POST['trailer_url'] ?? ''));
-    $show_times = trim((string)($_POST['show_times'] ?? ''));
-    $status = trim((string)($_POST['status'] ?? ''));
-
-    if ($title === '' || strlen($title) > 200 || $genre === '' || strlen($genre) > 100
-        || $duration === false || $duration < 1 || $price === false || $price < 0
-        || $rating === false || $rating < 0 || $rating > 10
-        || !theaterIsValidReleaseDate($release_date)
-        || !in_array($status, ['now_showing', 'coming_soon'], true)
-        || !theaterYouTubeVideoId($trailer_url) || strlen($poster_image) > 500
-        || strlen($description) > 65535 || $show_times === '' || strlen($show_times) > 255) {
-        $err = 'Enter valid movie details and a direct YouTube trailer URL.';
-    } else {
-        try {
-            $stmt = $conn->prepare("INSERT INTO movies (title, genre, duration, price, release_date, poster_image, description, rating, trailer_url, show_times, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-            $stmt->bind_param("ssidsssdsss", $title, $genre, $duration, $price, $release_date, $poster_image, $description, $rating, $trailer_url, $show_times, $status);
-            if ($stmt->execute()) {
-                $msg = "Movie added successfully!";
-            } else {
-                error_log('Admin movie creation failed: ' . $stmt->error);
-                $err = 'Unable to save the movie. Please try again.';
-            }
-            $stmt->close();
-        } catch (mysqli_sql_exception $exception) {
-            error_log('Admin movie creation failed: ' . $exception->getMessage());
-            $err = 'Unable to save the movie. Please try again.';
-        }
-    }
-}
-
-// Movie Edit Logic
-if (isset($_POST['edit_movie'])) {
-    $movie_id = filter_var($_POST['movie_id'] ?? null, FILTER_VALIDATE_INT);
-    $title = trim((string)($_POST['title'] ?? ''));
-    $genre = trim((string)($_POST['genre'] ?? ''));
-    $duration = filter_var($_POST['duration'] ?? null, FILTER_VALIDATE_INT);
-    $price = filter_var($_POST['price'] ?? null, FILTER_VALIDATE_FLOAT);
-    $rating = filter_var($_POST['rating'] ?? null, FILTER_VALIDATE_FLOAT);
-    $release_date = trim((string)($_POST['release_date'] ?? ''));
-    $release_date = $release_date === '' ? null : $release_date;
+    $preorder_start_date = trim((string)($_POST['preorder_start_date'] ?? ''));
+    $preorder_start_date = $preorder_start_date === '' ? null : $preorder_start_date;
     $poster_image = trim((string)($_POST['poster_image'] ?? ''));
     $description = trim((string)($_POST['description'] ?? ''));
     $trailer_url = trim((string)($_POST['trailer_url'] ?? ''));
@@ -392,38 +451,51 @@ if (isset($_POST['edit_movie'])) {
     if ($movie_id === false || $movie_id < 1 || $title === '' || strlen($title) > 200
         || $genre === '' || strlen($genre) > 100 || $duration === false || $duration < 1
         || $price === false || $price < 0 || $rating === false || $rating < 0 || $rating > 10
-        || !theaterIsValidReleaseDate($release_date)
+        || !theaterIsValidReleaseDate($release_date) || !theaterIsValidReleaseDate($preorder_start_date)
         || !in_array($status, ['now_showing', 'coming_soon'], true)
         || !theaterYouTubeVideoId($trailer_url) || strlen($poster_image) > 500
         || strlen($description) > 65535 || $show_times === '' || strlen($show_times) > 255) {
         $err = 'Enter valid movie details and a direct YouTube trailer URL.';
     } else {
         try {
-            $stmt = $conn->prepare("UPDATE movies SET title=?, genre=?, duration=?, price=?, release_date=?, poster_image=?, description=?, rating=?, trailer_url=?, show_times=?, status=? WHERE id=?");
-            $stmt->bind_param("ssidsssdsssi", $title, $genre, $duration, $price, $release_date, $poster_image, $description, $rating, $trailer_url, $show_times, $status, $movie_id);
-            if ($stmt->execute()) {
-                $msg = "Movie updated successfully!";
+            if ($is_edit) {
+                $stmt = $conn->prepare("UPDATE movies SET title=?, genre=?, duration=?, price=?, release_date=?, preorder_start_date=?, poster_image=?, description=?, rating=?, trailer_url=?, show_times=?, status=? WHERE id=?");
+                $stmt->bind_param("ssidssssdsssi", $title, $genre, $duration, $price, $release_date, $preorder_start_date, $poster_image, $description, $rating, $trailer_url, $show_times, $status, $movie_id);
             } else {
-                error_log('Admin movie update failed: ' . $stmt->error);
-                $err = 'Unable to update the movie. Please try again.';
+                $stmt = $conn->prepare("INSERT INTO movies (title, genre, duration, price, release_date, preorder_start_date, poster_image, description, rating, trailer_url, show_times, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                $stmt->bind_param("ssidssssdsss", $title, $genre, $duration, $price, $release_date, $preorder_start_date, $poster_image, $description, $rating, $trailer_url, $show_times, $status);
+            }
+            if ($stmt->execute()) {
+                $msg = $is_edit ? "Movie updated successfully!" : "Movie added successfully!";
+            } else {
+                error_log('Admin movie save failed: ' . $stmt->error);
+                $err = 'Unable to save the movie. Please try again.';
             }
             $stmt->close();
         } catch (mysqli_sql_exception $exception) {
-            error_log('Admin movie update failed: ' . $exception->getMessage());
-            $err = 'Unable to update the movie. Please try again.';
+            error_log('Admin movie save failed: ' . $exception->getMessage());
+            $err = 'Unable to save the movie. Please try again.';
         }
     }
 }
 
-// Movie Delete Logic
 if (isset($_POST['delete_movie'])) {
-    $stmt = $conn->prepare("DELETE FROM movies WHERE id = ?");
-    $stmt->bind_param("i", $_POST['movie_id']);
-    $stmt->execute();
-    redirectAdminWithFlash('moviesTab', 'success', 'Movie deleted successfully.');
+    $movie_id = filter_var($_POST['movie_id'] ?? null, FILTER_VALIDATE_INT);
+    if ($movie_id === false || $movie_id < 1) {
+        redirectAdminWithFlash('moviesTab', 'error', 'Select a valid movie.');
+    }
+    try {
+        $stmt = $conn->prepare("DELETE FROM movies WHERE id = ?");
+        $stmt->bind_param("i", $movie_id);
+        $stmt->execute();
+        redirectAdminWithFlash('moviesTab', 'success', 'Movie deleted successfully.');
+    } catch (Throwable $exception) {
+        error_log('Admin movie deletion failed: ' . $exception->getMessage());
+        redirectAdminWithFlash('moviesTab', 'error', 'Unable to delete this movie. It may still have bookings.');
+    }
 }
 
-// Booking Payment Status Update
+/* ---------- Bookings: status update (cancel => archive box) ---------- */
 if (isset($_POST['update_payment_status'])) {
     $payment_status = trim((string)($_POST['payment_status'] ?? ''));
     $booking_status = strtolower(trim((string)($_POST['booking_status'] ?? 'active')));
@@ -435,27 +507,183 @@ if (isset($_POST['update_payment_status'])) {
     }
 
     if ($booking_status === 'cancelled' || $payment_status === 'Refunded') {
-        $booking_status = 'cancelled';
-        $payment_status = 'Refunded';
-    } else {
-        $booking_status = 'Active';
+        $transaction_started = false;
+        try {
+            $conn->begin_transaction();
+            $transaction_started = true;
+            $booking_lock = $conn->prepare("SELECT id FROM bookings WHERE id = ? FOR UPDATE");
+            $booking_lock->bind_param('i', $booking_id);
+            $booking_lock->execute();
+            if ($booking_lock->get_result()->num_rows !== 1) {
+                $conn->rollback();
+                $transaction_started = false;
+                redirectAdminWithFlash('bookingsTab', 'error', 'That booking no longer exists.');
+            }
+
+            $cancel_stmt = $conn->prepare("UPDATE bookings SET status = 'Cancelled', payment_status = ?,
+                cancelled_at = COALESCE(cancelled_at, NOW()), archived_at = NOW() WHERE id = ?");
+            $cancel_stmt->bind_param('si', $payment_status, $booking_id);
+            $cancel_stmt->execute();
+            $archive_stmt = $conn->prepare("INSERT INTO booking_archive SELECT * FROM bookings WHERE id = ?");
+            $archive_stmt->bind_param('i', $booking_id);
+            $archive_stmt->execute();
+            $remove_stmt = $conn->prepare("DELETE FROM bookings WHERE id = ?");
+            $remove_stmt->bind_param('i', $booking_id);
+            $remove_stmt->execute();
+            if ($remove_stmt->affected_rows !== 1) {
+                throw new RuntimeException('The cancelled booking was not removed from active bookings.');
+            }
+
+            $conn->commit();
+            $transaction_started = false;
+        } catch (Throwable $exception) {
+            if ($transaction_started) {
+                $conn->rollback();
+            }
+            error_log('Admin booking cancellation failed: ' . $exception->getMessage());
+            redirectAdminWithFlash('bookingsTab', 'error', 'Unable to cancel this booking. No changes were saved.');
+        }
+        redirectAdminWithFlash('archiveTab', 'success', 'Ticket cancelled, seats released and moved to the Archive Box.');
     }
 
-    $stmt = $conn->prepare("UPDATE bookings SET status = ?, payment_status = ? WHERE id = ?");
-    $stmt->bind_param("ssi", $booking_status, $payment_status, $booking_id);
+    $stmt = $conn->prepare("UPDATE bookings SET status = 'Active', payment_status = ?, archived_at = NULL, cancelled_at = NULL WHERE id = ?");
+    $stmt->bind_param("si", $payment_status, $booking_id);
     $stmt->execute();
     redirectAdminWithFlash('bookingsTab', 'success', 'Booking and payment statuses were updated.');
 }
 
-// KPI Stats Calculation
-$total_revenue_res = $conn->query("SELECT COALESCE(SUM(total_amount), 0) as total FROM bookings WHERE LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled') AND LOWER(TRIM(COALESCE(payment_status, ''))) IN ('success', 'verified')");
+/* ---------- Archive: restore ---------- */
+if (isset($_POST['restore_booking'])) {
+    $booking_id = filter_var($_POST['booking_id'] ?? null, FILTER_VALIDATE_INT);
+    if ($booking_id === false || $booking_id < 1) {
+        redirectAdminWithFlash('archiveTab', 'error', 'Select a valid archived ticket.');
+    }
+
+    $transaction_started = false;
+    try {
+        $conn->begin_transaction();
+        $transaction_started = true;
+        $find = $conn->prepare("SELECT * FROM booking_archive WHERE id = ? FOR UPDATE");
+        $find->bind_param("i", $booking_id);
+        $find->execute();
+        $booking = $find->get_result()->fetch_assoc();
+        if (!$booking) {
+            $conn->rollback();
+            $transaction_started = false;
+            redirectAdminWithFlash('archiveTab', 'error', 'That ticket no longer exists.');
+        }
+
+        $show_date = (string)($booking['show_date'] ?: substr((string)$booking['booking_date'], 0, 10));
+        $show_time = (string)($booking['show_time'] ?? '');
+        if ($show_date < $today_date
+            || ($show_date === $today_date && theaterShowtimeHasPassed($show_time, $theater_now) === true)) {
+            $conn->rollback();
+            $transaction_started = false;
+            redirectAdminWithFlash('archiveTab', 'error', 'Completed screenings cannot be restored.');
+        }
+        $movie_id = (int)$booking['movie_id'];
+        $own_seats = array_filter(array_map('trim', explode(',', (string)$booking['seat_number'])));
+
+        $check = $conn->prepare("SELECT seat_number FROM bookings
+            WHERE movie_id = ? AND id <> ? AND COALESCE(show_date, DATE(booking_date)) = ? AND COALESCE(show_time, '') = ?
+              AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled')
+              AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')");
+        $check->bind_param("iiss", $movie_id, $booking_id, $show_date, $show_time);
+        $check->execute();
+        $taken = [];
+        $check_result = $check->get_result();
+        while ($row = $check_result->fetch_assoc()) {
+            foreach (explode(',', (string)$row['seat_number']) as $seat) {
+                $taken[strtoupper(trim($seat))] = true;
+            }
+        }
+        $conflicts = [];
+        foreach ($own_seats as $seat) {
+            if (isset($taken[strtoupper($seat)])) {
+                $conflicts[] = $seat;
+            }
+        }
+        if ($conflicts) {
+            $conn->rollback();
+            $transaction_started = false;
+            redirectAdminWithFlash('archiveTab', 'error', 'Cannot restore: seat ' . implode(', ', $conflicts) . ' was booked by someone else for that show.');
+        }
+
+        $restore = $conn->prepare("INSERT INTO bookings SELECT * FROM booking_archive WHERE id = ?");
+        $restore->bind_param("i", $booking_id);
+        $restore->execute();
+        $activate = $conn->prepare("UPDATE bookings SET status = 'Active', payment_status = 'Pending', archived_at = NULL, cancelled_at = NULL WHERE id = ?");
+        $activate->bind_param('i', $booking_id);
+        $activate->execute();
+        $remove_archive = $conn->prepare("DELETE FROM booking_archive WHERE id = ?");
+        $remove_archive->bind_param('i', $booking_id);
+        $remove_archive->execute();
+        if ($remove_archive->affected_rows !== 1) {
+            throw new RuntimeException('The archived ticket was not removed after restoration.');
+        }
+        $conn->commit();
+        $transaction_started = false;
+        redirectAdminWithFlash('bookingsTab', 'success', 'Ticket restored. Payment is set to Pending, verify it before confirming.');
+    } catch (Throwable $exception) {
+        if ($transaction_started) {
+            $conn->rollback();
+        }
+        error_log('Admin booking restore failed: ' . $exception->getMessage());
+        redirectAdminWithFlash('archiveTab', 'error', 'Unable to restore this ticket. Please try again.');
+    }
+}
+
+/* ---------- Archive: permanent delete ---------- */
+if (isset($_POST['purge_booking'])) {
+    $booking_id = filter_var($_POST['booking_id'] ?? null, FILTER_VALIDATE_INT);
+    if ($booking_id === false || $booking_id < 1) {
+        redirectAdminWithFlash('archiveTab', 'error', 'Select a valid archived ticket.');
+    }
+    try {
+        $stmt = $conn->prepare("DELETE FROM booking_archive WHERE id = ?");
+        $stmt->bind_param("i", $booking_id);
+        $stmt->execute();
+        if ($stmt->affected_rows !== 1) {
+            redirectAdminWithFlash('archiveTab', 'error', 'That archived ticket no longer exists.');
+        }
+        redirectAdminWithFlash('archiveTab', 'success', 'Archived ticket deleted permanently.');
+    } catch (Throwable $exception) {
+        error_log('Admin archived ticket deletion failed: ' . $exception->getMessage());
+        redirectAdminWithFlash('archiveTab', 'error', 'Unable to delete this ticket. Please try again.');
+    }
+}
+
+/* ---------- KPI stats ---------- */
+$active_booking_filter = "LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled')
+      AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')";
+$seat_count_sql = "CASE WHEN seat_number IS NULL OR TRIM(seat_number) = '' THEN 0
+        ELSE 1 + LENGTH(seat_number) - LENGTH(REPLACE(seat_number, ',', '')) END";
+
+$total_revenue_res = $conn->query("
+    SELECT COALESCE(SUM(total_amount), 0) AS total
+    FROM (
+        SELECT total_amount FROM bookings
+        WHERE LOWER(TRIM(COALESCE(payment_status, ''))) IN ('success', 'verified')
+        UNION ALL
+        SELECT total_amount FROM booking_archive
+        WHERE LOWER(TRIM(COALESCE(payment_status, ''))) IN ('success', 'verified')
+    ) AS paid_bookings
+");
 $total_revenue = $total_revenue_res ? $total_revenue_res->fetch_assoc()['total'] : 0;
 
-$total_bookings_res = $conn->query("SELECT COUNT(*) as cnt FROM bookings WHERE LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled') AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')");
+$total_bookings_res = $conn->query("SELECT COUNT(*) as cnt FROM bookings WHERE $active_booking_filter");
 $total_bookings = $total_bookings_res ? $total_bookings_res->fetch_assoc()['cnt'] : 0;
 
-$active_movies_res = $conn->query("SELECT COUNT(*) as cnt FROM movies WHERE status IS NULL OR TRIM(status) = '' OR LOWER(TRIM(status)) IN ('now_showing', 'now showing', 'now-showing')");
-$active_movies = $active_movies_res ? $active_movies_res->fetch_assoc()['cnt'] : 0;
+$archived_res = $conn->query("SELECT COUNT(*) AS cnt FROM booking_archive");
+$archived_count = $archived_res ? (int)$archived_res->fetch_assoc()['cnt'] : 0;
+
+$today_date = $theater_now->format('Y-m-d');
+$preorder_stmt = $conn->prepare("SELECT COUNT(*) AS cnt FROM bookings WHERE $active_booking_filter AND show_date > ?");
+$preorder_stmt->bind_param('s', $today_date);
+$preorder_stmt->execute();
+$preorder_res = $preorder_stmt->get_result();
+$preorder_count = $preorder_res ? (int)$preorder_res->fetch_assoc()['cnt'] : 0;
+$preorder_stmt->close();
 
 $customer_summary_res = $conn->query("
     SELECT COUNT(*) AS total,
@@ -473,21 +701,34 @@ $deleted_customers_res = $conn->query("SELECT COUNT(*) AS cnt FROM admin_audit_l
 $deleted_customers = $deleted_customers_res ? (int)$deleted_customers_res->fetch_assoc()['cnt'] : 0;
 $total_movies_res = $conn->query("SELECT COUNT(*) as cnt FROM movies");
 $total_movies = $total_movies_res ? $total_movies_res->fetch_assoc()['cnt'] : 0;
-$total_tickets_res = $conn->query("
-    SELECT COALESCE(SUM(
-        CASE WHEN seat_number IS NULL OR TRIM(seat_number) = '' THEN 0
-        ELSE 1 + LENGTH(seat_number) - LENGTH(REPLACE(seat_number, ',', '')) END
-    ), 0) AS cnt
-    FROM bookings
-    WHERE LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled')
-      AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')
-");
+$active_movies_res = $conn->query("SELECT COUNT(*) AS cnt FROM movies WHERE LOWER(TRIM(COALESCE(status, ''))) IN ('now_showing', 'now showing', 'active')");
+$active_movies = $active_movies_res ? (int)$active_movies_res->fetch_assoc()['cnt'] : 0;
+$total_tickets_res = $conn->query("SELECT COALESCE(SUM($seat_count_sql), 0) AS cnt FROM bookings WHERE $active_booking_filter");
 $total_tickets = $total_tickets_res ? (int)$total_tickets_res->fetch_assoc()['cnt'] : 0;
 $total_reports_res = $conn->query("SELECT COUNT(*) as cnt FROM reports");
 $total_reports = $total_reports_res ? $total_reports_res->fetch_assoc()['cnt'] : 0;
 $pending_reports_res = $conn->query("SELECT COUNT(*) as cnt FROM reports WHERE status = 'Pending'");
 $pending_reports = $pending_reports_res ? $pending_reports_res->fetch_assoc()['cnt'] : 0;
 $recent_registrations = $conn->query("SELECT id, name, username, email, profile_image, created_at FROM users WHERE LOWER(TRIM(COALESCE(role, 'member'))) NOT IN ('admin', 'super_admin', 'administrator') ORDER BY created_at DESC, id DESC LIMIT 6");
+
+/* Today's shows + seat occupancy */
+$todays_shows = [];
+$todays_stmt = $conn->prepare("
+    SELECT m.title, b.show_time, COUNT(b.id) AS bookings, COALESCE(SUM($seat_count_sql), 0) AS tickets
+    FROM bookings b INNER JOIN movies m ON m.id = b.movie_id
+    WHERE COALESCE(b.show_date, DATE(b.booking_date)) = ?
+      AND LOWER(TRIM(COALESCE(b.status, ''))) NOT IN ('cancelled', 'canceled')
+      AND LOWER(TRIM(COALESCE(b.payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')
+    GROUP BY m.id, m.title, b.show_time ORDER BY b.show_time ASC, m.title ASC
+");
+if ($todays_stmt) {
+    $todays_stmt->bind_param('s', $today_date);
+    $todays_stmt->execute();
+    $todays_shows = $todays_stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $todays_stmt->close();
+}
+
+/* Recent activity */
 $recent_audit_result = $conn->query("SELECT actor, action, target_name, target_email, details, created_at FROM admin_audit_log ORDER BY created_at DESC, id DESC LIMIT 8");
 $recent_activities = [];
 if ($recent_audit_result) {
@@ -523,6 +764,7 @@ usort($recent_activities, function ($left, $right) {
 });
 $recent_activities = array_slice($recent_activities, 0, 8);
 
+/* 7-day chart */
 $chart_timezone = new DateTimeZone('Asia/Kathmandu');
 $chart_today = new DateTimeImmutable('today', $chart_timezone);
 $chart_start_date = $chart_today->modify('-6 days');
@@ -534,14 +776,9 @@ for ($day_offset = 0; $day_offset < 7; $day_offset++) {
     $chart_values[$day->format('Y-m-d')] = ['label' => $day->format('D'), 'bookings' => 0, 'tickets' => 0];
 }
 $chart_stmt = $conn->prepare("
-    SELECT DATE(booking_date) AS day,
-           COUNT(*) AS bookings,
-           COALESCE(SUM(CASE WHEN seat_number IS NULL OR TRIM(seat_number) = '' THEN 0
-               ELSE 1 + LENGTH(seat_number) - LENGTH(REPLACE(seat_number, ',', '')) END), 0) AS tickets
+    SELECT DATE(booking_date) AS day, COUNT(*) AS bookings, COALESCE(SUM($seat_count_sql), 0) AS tickets
     FROM bookings
-    WHERE LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled')
-      AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')
-      AND booking_date >= ? AND booking_date < ?
+    WHERE $active_booking_filter AND booking_date >= ? AND booking_date < ?
     GROUP BY DATE(booking_date)
 ");
 $chart_stmt->bind_param('ss', $chart_start, $chart_end);
@@ -555,6 +792,7 @@ while ($chart_row = $chart_result->fetch_assoc()) {
 }
 $chart_stmt->close();
 
+/* Sales report */
 $report_period = (string)($_GET['report_period'] ?? 'weekly');
 if (!in_array($report_period, ['daily', 'weekly', 'monthly'], true)) {
     $report_period = 'weekly';
@@ -597,8 +835,7 @@ if ($report_movie_id > 0) {
     $movie_report_stmt->bind_param('ss', $report_start, $report_end);
 }
 $movie_report_stmt->execute();
-$movie_report_result = $movie_report_stmt->get_result();
-$movie_report_rows = $movie_report_result->fetch_all(MYSQLI_ASSOC);
+$movie_report_rows = $movie_report_stmt->get_result()->fetch_all(MYSQLI_ASSOC);
 $movie_report_stmt->close();
 $report_totals = ['bookings' => 0, 'tickets' => 0, 'revenue' => 0.0];
 foreach ($movie_report_rows as $movie_report_row) {
@@ -608,34 +845,48 @@ foreach ($movie_report_rows as $movie_report_row) {
 }
 $report_movie_options = $conn->query("SELECT id, title FROM movies ORDER BY title ASC");
 
-// Data Fetching
+/* Data fetching */
 $movies = $conn->query("SELECT * FROM movies ORDER BY id DESC");
 $bookings = $conn->query("
     SELECT b.*, u.name as user_name, u.email as user_email, m.title as movie_title
     FROM bookings b
     JOIN users u ON b.user_id = u.id
     JOIN movies m ON b.movie_id = m.id
+    WHERE b.archived_at IS NULL
     ORDER BY b.id DESC
 ");
+$archive_by_movie = [];
+$archive_result = $conn->query("
+    SELECT b.id, b.ticket_code, b.seat_number, b.show_time, b.show_date, b.total_amount, b.payment_status, b.status,
+           b.cancelled_at, b.archived_at, b.booking_date,
+           COALESCE(u.name, CONCAT('Deleted account #', b.user_id)) AS user_name,
+           COALESCE(u.email, '') AS user_email,
+           COALESCE(m.title, CONCAT('Deleted movie #', b.movie_id)) AS movie_title
+    FROM booking_archive b
+    LEFT JOIN users u ON u.id = b.user_id
+    LEFT JOIN movies m ON m.id = b.movie_id
+    ORDER BY movie_title ASC, b.show_date DESC, b.archived_at DESC
+");
+if ($archive_result) {
+    while ($archive_row = $archive_result->fetch_assoc()) {
+        $archive_by_movie[$archive_row['movie_title']][] = $archive_row;
+    }
+}
 $tickets = $conn->query("
-    SELECT b.id, b.ticket_code, b.seat_number, b.show_time, b.status, b.payment_status, b.booking_date,
+    SELECT b.id, b.ticket_code, b.seat_number, b.show_time, b.show_date, b.status, b.payment_status, b.booking_date,
            u.name AS user_name, u.email AS user_email, m.title AS movie_title
     FROM bookings b
     INNER JOIN users u ON u.id = b.user_id
     INNER JOIN movies m ON m.id = b.movie_id
     ORDER BY b.booking_date DESC, b.id DESC
 ");
-$users_list = $conn->query("SELECT id, name, username, email, phone, profile_image, role, is_verified, account_status, created_at FROM users ORDER BY id DESC");
+$users_list = $conn->query("SELECT id, name, username, email, phone, profile_image, role, is_verified, account_status, is_suspended, created_at FROM users ORDER BY id DESC");
 $users_rows = $users_list ? $users_list->fetch_all(MYSQLI_ASSOC) : [];
 $user_activity = [];
 $user_activity_result = $conn->query("
-    SELECT user_id,
-           COUNT(*) AS booking_count,
+    SELECT user_id, COUNT(*) AS booking_count,
            COALESCE(SUM(1 + LENGTH(seat_number) - LENGTH(REPLACE(seat_number, ',', ''))), 0) AS ticket_count
-    FROM bookings
-    WHERE LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled')
-      AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')
-    GROUP BY user_id
+    FROM bookings WHERE $active_booking_filter GROUP BY user_id
 ");
 if ($user_activity_result) {
     while ($activity = $user_activity_result->fetch_assoc()) {
@@ -648,16 +899,18 @@ if ($user_activity_result) {
 $user_filter_counts = ['all' => count($users_rows), 'active' => 0, 'suspended' => 0, 'admins' => 0];
 foreach ($users_rows as $account_row) {
     $account_status = strtolower(trim((string)($account_row['account_status'] ?? 'active')));
-    $user_filter_counts[$account_status === 'suspended' ? 'suspended' : 'active']++;
+    $account_is_suspended = !empty($account_row['is_suspended']) || $account_status === 'suspended';
+    $user_filter_counts[$account_is_suspended ? 'suspended' : 'active']++;
     if (isProtectedCustomerAccount($account_row, $protected_admin_user_ids)) {
         $user_filter_counts['admins']++;
     }
 }
 $admin_page_titles = [
     'overviewTab' => ['Dashboard', 'Platform overview and live theater operations.'],
-    'usersTab' => ['Customer Management', 'Manage customer profiles, account access, and registration details.'],
+    'usersTab' => ['User Management', 'Audit, moderate, and manage registered marketplace accounts.'],
     'moviesTab' => ['Movies Management', 'Manage releases, screenings, and movie metadata.'],
-    'bookingsTab' => ['Booking Management', 'Review customer bookings, payments, and refunds.'],
+    'bookingsTab' => ['Booking Management', 'Review active bookings, payments, and pre-orders. Cancelled tickets move to the Archive Box.'],
+    'archiveTab' => ['Archive Box', 'Cancelled and refunded tickets, grouped by movie. Their seats are open for booking again.'],
     'ticketsTab' => ['Ticket Management', 'Search ticket records and review ticket status and history.'],
     'reportsTab' => ['Reports', 'Analyze ticket sales, customer activity, and support reports.'],
 ];
@@ -673,6 +926,7 @@ $reports_list = $conn->query("
     LEFT JOIN users u ON r.user_id = u.id
     ORDER BY FIELD(r.status, 'Pending', 'Reviewed', 'Resolved'), r.created_at DESC
 ");
+$h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UTF-8'); };
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -685,506 +939,128 @@ $reports_list = $conn->query("
             try {
                 var stored = localStorage.getItem('theater-theme');
                 if (['system', 'light', 'dark'].indexOf(stored) !== -1) preference = stored;
-            } catch (error) {
-                preference = 'system';
-            }
-            var dark = preference === 'dark'
-                || (preference === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+            } catch (error) { preference = 'system'; }
+            var dark = preference === 'dark' || (preference === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
             document.documentElement.dataset.themePreference = preference;
             document.documentElement.dataset.theme = dark ? 'dark' : 'light';
         })();
     </script>
     <script defer src="assets/js/theme-switcher.js"></script>
     <title><?= $page_title ?></title>
-    <!-- CSS & FontAwesome -->
     <link rel="stylesheet" href="assets/css/main.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <style>
-        :root {
-            --pro-bg: #05070b;
-            --pro-surface: rgba(15, 20, 32, 0.75);
-            --pro-surface-hover: rgba(22, 29, 47, 0.85);
-            --pro-border: rgba(255, 255, 255, 0.08);
-            --accent-primary: #6366f1;
-        }
+        :root { --pro-bg:#05070b; --pro-surface:rgba(15,20,32,.75); --pro-surface-hover:rgba(22,29,47,.85); --pro-border:rgba(255,255,255,.08); --accent-primary:#6366f1; }
+        body { background-color:var(--pro-bg) !important; font-family:'Inter',sans-serif; color:#f8fafc; margin:0; padding:0 0 0 260px; position:relative; overflow-x:hidden; -webkit-font-smoothing:antialiased; min-height:100vh; }
+        h1,h2,h3,h4,h5 { font-family:'Outfit',sans-serif; }
 
-        body {
-            background-color: var(--pro-bg) !important;
-            font-family: 'Inter', sans-serif;
-            color: #f8fafc;
-            margin: 0;
-            padding: 0 0 0 260px;
-            position: relative;
-            overflow-x: hidden;
-            -webkit-font-smoothing: antialiased;
-            min-height: 100vh;
-        }
-
-        .admin-sidebar {
-            position: fixed;
-            inset: 0 auto 0 0;
-            z-index: 1200;
-            display: flex;
-            flex-direction: column;
-            width: 260px;
-            padding: 24px 16px 18px;
-            border-right: 1px solid rgba(148, 163, 184, 0.12);
-            background: rgba(8, 11, 18, 0.96);
-            box-sizing: border-box;
-        }
-
-        .admin-sidebar-brand {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            padding: 0 8px 26px;
-            border-bottom: 1px solid rgba(148, 163, 184, 0.12);
-        }
-
-        .admin-sidebar-brand-icon {
-            display: grid;
-            width: 42px;
-            height: 42px;
-            place-items: center;
-            border-radius: 12px;
-            background: linear-gradient(135deg, #7c3aed, #4f46e5);
-            color: #fff;
-            font-size: 18px;
-        }
-
-        .admin-sidebar-brand strong {
-            display: block;
-            color: #f8fafc;
-            font: 800 14px 'Outfit', sans-serif;
-            letter-spacing: 0.2px;
-        }
-
-        .admin-sidebar-brand small {
-            display: block;
-            margin-top: 4px;
-            color: #64748b;
-            font-size: 9px;
-            font-weight: 800;
-            letter-spacing: 1.2px;
-        }
-
-        .admin-sidebar-label {
-            padding: 24px 10px 10px;
-            color: #64748b;
-            font-size: 10px;
-            font-weight: 800;
-            letter-spacing: 1.2px;
-        }
-
-        .admin-side-nav {
-            display: grid;
-            gap: 5px;
-        }
-
-        .admin-side-link,
-        .admin-sidebar-utility a,
-        .admin-sidebar-utility button {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 12px;
-            min-height: 44px;
-            padding: 0 12px;
-            border: 1px solid transparent;
-            border-radius: 10px;
-            color: #94a3b8;
-            font-size: 13px;
-            font-weight: 650;
-            text-decoration: none;
-            transition: background 0.18s ease, color 0.18s ease;
-        }
-
+        /* Sidebar */
+        .admin-sidebar { position:fixed; inset:0 auto 0 0; z-index:1200; display:flex; flex-direction:column; width:260px; padding:24px 16px 18px; border-right:1px solid rgba(148,163,184,.12); background:rgba(8,11,18,.96); box-sizing:border-box; overflow-y:auto; }
+        .admin-sidebar-brand { display:flex; align-items:center; gap:12px; padding:0 8px 26px; border-bottom:1px solid rgba(148,163,184,.12); }
+        .admin-sidebar-brand-icon { display:grid; width:42px; height:42px; place-items:center; border-radius:12px; background:linear-gradient(135deg,#7c3aed,#4f46e5); color:#fff; font-size:18px; }
+        .admin-sidebar-brand strong { display:block; color:#f8fafc; font:800 14px 'Outfit',sans-serif; }
+        .admin-sidebar-brand small { display:block; margin-top:4px; color:#64748b; font-size:9px; font-weight:800; letter-spacing:1.2px; }
+        .admin-sidebar-label { padding:24px 10px 10px; color:#64748b; font-size:10px; font-weight:800; letter-spacing:1.2px; }
+        .admin-side-nav { display:grid; gap:5px; }
+        .admin-side-link, .admin-sidebar-utility a, .admin-sidebar-utility button { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:44px; padding:0 12px; border:1px solid transparent; border-radius:10px; color:#94a3b8; font-size:13px; font-weight:650; text-decoration:none; transition:background .18s ease,color .18s ease; }
         .admin-sidebar-utility form { margin:0; }
         .admin-sidebar-utility button { width:100%; background:transparent; cursor:pointer; font:inherit; text-align:left; }
+        .admin-side-link > span:first-child, .admin-sidebar-utility a > span, .admin-sidebar-utility button > span { display:flex; align-items:center; gap:11px; }
+        .admin-side-link i, .admin-sidebar-utility i { width:18px; text-align:center; }
+        .admin-side-link:hover, .admin-sidebar-utility a:hover, .admin-sidebar-utility button:hover, .admin-side-link.active { color:#fff; background:rgba(99,102,241,.14); }
+        .admin-side-link.active { border-color:rgba(99,102,241,.22); box-shadow:inset 3px 0 #818cf8; }
+        .admin-side-count { min-width:24px; padding:3px 7px; border-radius:999px; background:rgba(148,163,184,.12); color:#cbd5e1; font-size:10px; text-align:center; }
+        .admin-sidebar-utility { display:grid; gap:5px; margin-top:auto; padding-top:18px; border-top:1px solid rgba(148,163,184,.12); }
+        .admin-sidebar-utility a.sign-out, .admin-sidebar-utility button.sign-out { color:#f87171; }
+        .admin-sidebar-backdrop { display:none; }
+        .admin-menu-toggle { display:none; width:40px; height:40px; border:1px solid var(--pro-border); border-radius:10px; background:rgba(255,255,255,.04); color:#e2e8f0; font-size:16px; cursor:pointer; }
+        .admin-theme-toggle { display:grid; width:40px; height:40px; place-items:center; border:1px solid var(--pro-border); border-radius:10px; background:rgba(255,255,255,.035); color:#cbd5e1; font-size:14px; cursor:pointer; }
+        .admin-theme-toggle:hover { border-color:rgba(129,140,248,.4); color:#c7d2fe; }
 
-        .admin-side-link > span:first-child,
-        .admin-sidebar-utility a > span,
-        .admin-sidebar-utility button > span {
-            display: flex;
-            align-items: center;
-            gap: 11px;
-        }
+        /* Topbar */
+        .admin-topbar-left, .admin-topbar-actions, .admin-indicator, .admin-profile-pill { display:flex; align-items:center; }
+        .admin-topbar-left { gap:14px; } .admin-topbar-actions { gap:12px; }
+        .admin-indicator { gap:7px; color:#94a3b8; font-size:11px; font-weight:700; }
+        .admin-indicator .online-dot { width:7px; height:7px; border-radius:50%; background:#34d399; box-shadow:0 0 12px rgba(52,211,153,.7); }
+        .admin-notification-link { position:relative; display:grid; width:40px; height:40px; place-items:center; border:1px solid var(--pro-border); border-radius:10px; color:#cbd5e1; text-decoration:none; }
+        .admin-notification-link span { position:absolute; top:-5px; right:-5px; min-width:16px; height:16px; padding:0 3px; border:2px solid #0b0f19; border-radius:999px; background:#ef4444; color:#fff; font-size:9px; line-height:12px; text-align:center; }
+        .admin-profile-pill { gap:10px; padding:5px 12px 5px 6px; border:1px solid var(--pro-border); border-radius:999px; background:rgba(255,255,255,.035); }
+        .admin-profile-avatar { display:grid; width:32px; height:32px; place-items:center; border-radius:50%; background:linear-gradient(135deg,#7c3aed,#4f46e5); color:#fff; font-size:12px; font-weight:800; }
+        .admin-profile-pill strong { color:#f8fafc; font-size:11px; }
+        .admin-profile-pill small { display:block; margin-top:2px; color:#64748b; font-size:9px; }
+        .pro-topbar { background:rgba(11,15,25,.65); backdrop-filter:blur(20px); -webkit-backdrop-filter:blur(20px); border-bottom:1px solid var(--pro-border); padding:18px 40px; display:flex; justify-content:space-between; align-items:center; position:sticky; top:0; z-index:1000; box-shadow:0 10px 30px rgba(0,0,0,.3); }
+        .pro-logo { display:flex; align-items:center; gap:14px; font-size:21px; font-weight:800; color:#fff; letter-spacing:-.5px; }
+        .pro-logo-icon { width:40px; height:40px; background:linear-gradient(135deg,#6366f1,#a855f7); border-radius:10px; display:flex; align-items:center; justify-content:center; color:#fff; font-size:18px; box-shadow:0 8px 20px rgba(99,102,241,.4); }
+        .pro-badge { background:linear-gradient(135deg,rgba(99,102,241,.2),rgba(168,85,247,.2)); color:#a5b4fc; border:1px solid rgba(99,102,241,.3); font-size:10px; padding:4px 10px; border-radius:6px; font-weight:700; letter-spacing:1px; text-transform:uppercase; }
 
-        .admin-side-link i,
-        .admin-sidebar-utility i {
-            width: 18px;
-            text-align: center;
-        }
+        /* Page heading */
+        .admin-section-eyebrow { margin-bottom:5px; color:#818cf8; font-size:10px; font-weight:800; letter-spacing:1.4px; }
+        .admin-page-title { margin:0 0 6px; color:#f8fafc; font:800 28px 'Outfit',sans-serif; }
+        .admin-page-subtitle { margin:0; color:#94a3b8; font-size:13px; }
+        .admin-page-actions { display:flex; align-items:center; gap:9px; flex-wrap:wrap; }
+        .system-active-pill, .refresh-button, .primary-page-action { display:inline-flex; align-items:center; justify-content:center; gap:7px; min-height:39px; padding:8px 12px; border-radius:9px; font-size:11px; font-weight:750; white-space:nowrap; }
+        .system-active-pill { border:1px solid rgba(16,185,129,.24); background:rgba(16,185,129,.1); color:#34d399; }
+        .refresh-button { border:1px solid var(--pro-border); background:rgba(255,255,255,.03); color:#cbd5e1; cursor:pointer; }
+        .primary-page-action { border:0; background:linear-gradient(135deg,#6366f1,#4f46e5); color:#fff; box-shadow:0 7px 18px rgba(79,70,229,.22); cursor:pointer; }
+        .registered-accounts-heading { display:flex; justify-content:space-between; align-items:flex-end; gap:12px; margin-bottom:18px; }
+        .registered-accounts-heading h2 { margin:0 0 5px; color:#f8fafc; font-size:18px; }
+        .registered-accounts-heading p { margin:0; color:#64748b; font-size:12px; }
+        .users-summary-row { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:-5px 0 12px; color:#64748b; font-size:11px; }
+        .users-summary-row > span:first-child { color:#cbd5e1; font-weight:650; }
+        .users-summary-row i { margin-right:5px; color:#34d399; font-size:10px; }
 
-        .admin-side-link:hover,
-        .admin-sidebar-utility a:hover,
-        .admin-sidebar-utility button:hover,
-        .admin-side-link.active {
-            color: #fff;
-            background: rgba(99, 102, 241, 0.14);
-        }
-
-        .admin-side-link.active {
-            border-color: rgba(99, 102, 241, 0.22);
-            box-shadow: inset 3px 0 #818cf8;
-        }
-
-        .admin-side-count {
-            min-width: 24px;
-            padding: 3px 7px;
-            border-radius: 999px;
-            background: rgba(148, 163, 184, 0.12);
-            color: #cbd5e1;
-            font-size: 10px;
-            text-align: center;
-        }
-
-        .admin-sidebar-utility {
-            display: grid;
-            gap: 5px;
-            margin-top: auto;
-            padding-top: 18px;
-            border-top: 1px solid rgba(148, 163, 184, 0.12);
-        }
-
-        .admin-sidebar-utility a.sign-out,
-        .admin-sidebar-utility button.sign-out {
-            color: #f87171;
-        }
-
-        .admin-sidebar-backdrop {
-            display: none;
-        }
-
-        .admin-menu-toggle {
-            display: none;
-            width: 40px;
-            height: 40px;
-            border: 1px solid var(--pro-border);
-            border-radius: 10px;
-            background: rgba(255,255,255,0.04);
-            color: #e2e8f0;
-            font-size: 16px;
-            cursor: pointer;
-        }
-
-        .admin-topbar-left,
-        .admin-topbar-actions,
-        .admin-indicator,
-        .admin-profile-pill {
-            display: flex;
-            align-items: center;
-        }
-
-        .admin-topbar-left {
-            gap: 14px;
-        }
-
-        .admin-topbar-actions {
-            gap: 12px;
-        }
-
-        .admin-indicator {
-            gap: 7px;
-            color: #94a3b8;
-            font-size: 11px;
-            font-weight: 700;
-        }
-
-        .admin-indicator .online-dot {
-            width: 7px;
-            height: 7px;
-            border-radius: 50%;
-            background: #34d399;
-            box-shadow: 0 0 12px rgba(52, 211, 153, 0.7);
-        }
-
-        .admin-notification-link {
-            position: relative;
-            display: grid;
-            width: 40px;
-            height: 40px;
-            place-items: center;
-            border: 1px solid var(--pro-border);
-            border-radius: 10px;
-            color: #cbd5e1;
-            text-decoration: none;
-        }
-
-        .admin-notification-link span {
-            position: absolute;
-            top: -5px;
-            right: -5px;
-            min-width: 16px;
-            height: 16px;
-            padding: 0 3px;
-            border: 2px solid #0b0f19;
-            border-radius: 999px;
-            background: #ef4444;
-            color: #fff;
-            font-size: 9px;
-            line-height: 12px;
-            text-align: center;
-        }
-
-        .admin-profile-pill {
-            gap: 10px;
-            padding: 5px 12px 5px 6px;
-            border: 1px solid var(--pro-border);
-            border-radius: 999px;
-            background: rgba(255,255,255,0.035);
-        }
-
-        .admin-profile-avatar {
-            display: grid;
-            width: 32px;
-            height: 32px;
-            place-items: center;
-            border-radius: 50%;
-            background: linear-gradient(135deg, #7c3aed, #4f46e5);
-            color: #fff;
-            font-size: 12px;
-            font-weight: 800;
-        }
-
-        .admin-profile-pill strong {
-            color: #f8fafc;
-            font-size: 11px;
-        }
-
-        .admin-profile-pill small {
-            display: block;
-            margin-top: 2px;
-            color: #64748b;
-            font-size: 9px;
-        }
-
-        .admin-section-eyebrow {
-            margin-bottom: 5px;
-            color: #818cf8;
-            font-size: 10px;
-            font-weight: 800;
-            letter-spacing: 1.4px;
-        }
-
-        .admin-page-title {
-            margin: 0 0 6px;
-            color: #f8fafc;
-            font: 800 28px 'Outfit', sans-serif;
-        }
-
-        .admin-page-subtitle {
-            margin: 0;
-            color: #94a3b8;
-            font-size: 13px;
-        }
-
-        .admin-page-actions {
-            display: flex;
-            align-items: center;
-            gap: 9px;
-            flex-wrap: wrap;
-        }
-
-        .system-active-pill,
-        .refresh-button,
-        .primary-page-action {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            gap: 7px;
-            min-height: 39px;
-            padding: 8px 12px;
-            border-radius: 9px;
-            font-size: 11px;
-            font-weight: 750;
-            white-space: nowrap;
-        }
-
-        .system-active-pill {
-            border: 1px solid rgba(16, 185, 129, 0.24);
-            background: rgba(16, 185, 129, 0.1);
-            color: #34d399;
-        }
-
-        .refresh-button {
-            border: 1px solid var(--pro-border);
-            background: rgba(255,255,255,0.03);
-            color: #cbd5e1;
-            cursor: pointer;
-        }
-
-        .primary-page-action {
-            border: 0;
-            background: linear-gradient(135deg, #6366f1, #4f46e5);
-            color: #fff;
-            box-shadow: 0 7px 18px rgba(79,70,229,0.22);
-            cursor: pointer;
-        }
-
-        .registered-accounts-heading {
-            display: flex;
-            justify-content: space-between;
-            align-items: flex-end;
-            gap: 12px;
-            margin-bottom: 18px;
-        }
-
-        .registered-accounts-heading h2 {
-            margin: 0 0 5px;
-            color: #f8fafc;
-            font-size: 18px;
-        }
-
-        .registered-accounts-heading p {
-            margin: 0;
-            color: #64748b;
-            font-size: 12px;
-        }
-
-        .admin-stat-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-            gap: 16px;
-            margin: -20px 0 28px;
-        }
-
-        .admin-stat-card {
-            display: flex;
-            align-items: center;
-            gap: 14px;
-            min-width: 0;
-            padding: 18px;
-            border: 1px solid var(--pro-border);
-            border-radius: 15px;
-            background: rgba(15, 20, 32, 0.72);
-        }
-
-        .admin-stat-icon {
-            display: grid;
-            width: 42px;
-            height: 42px;
-            flex: 0 0 42px;
-            place-items: center;
-            border-radius: 12px;
-            background: rgba(99, 102, 241, 0.14);
-            color: #a5b4fc;
-        }
-
-        .admin-stat-icon.active { background: rgba(16, 185, 129, 0.13); color: #6ee7b7; }
-        .admin-stat-icon.suspended { background: rgba(245, 158, 11, 0.13); color: #fbbf24; }
-        .admin-stat-icon.deleted { background: rgba(239, 68, 68, 0.13); color: #fca5a5; }
-        .admin-stat-icon.tickets { background: rgba(6, 182, 212, 0.13); color: #67e8f9; }
+        /* Stats */
+        .admin-stat-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:16px; margin:-20px 0 28px; }
+        .admin-stat-card { display:flex; align-items:center; gap:14px; min-width:0; padding:18px; border:1px solid var(--pro-border); border-radius:15px; background:rgba(15,20,32,.72); }
+        .admin-stat-icon { display:grid; width:42px; height:42px; flex:0 0 42px; place-items:center; border-radius:12px; background:rgba(99,102,241,.14); color:#a5b4fc; }
+        .admin-stat-icon.active { background:rgba(16,185,129,.13); color:#6ee7b7; }
+        .admin-stat-icon.suspended { background:rgba(245,158,11,.13); color:#fbbf24; }
+        .admin-stat-icon.deleted { background:rgba(239,68,68,.13); color:#fca5a5; }
+        .admin-stat-icon.tickets { background:rgba(6,182,212,.13); color:#67e8f9; }
         .admin-stat-card small { display:block; color:#94a3b8; font-size:11px; }
         .admin-stat-card strong { display:block; margin-top:5px; color:#f8fafc; font-size:20px; }
-
-        .dashboard-insight-grid {
-            display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 18px;
-            margin-bottom: 28px;
-        }
-
-        .dashboard-insight-card {
-            min-width: 0;
-            padding: 22px;
-        }
-
-        .dashboard-insight-heading,
-        .ticket-management-toolbar,
-        .ticket-filters,
-        .user-table-pagination,
-        .user-table-pagination > div {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 12px;
-        }
-
-        .dashboard-insight-heading h2,
-        .ticket-management-toolbar h2 {
-            margin: 4px 0 0;
-            color: #f8fafc;
-            font-size: 17px;
-        }
-
-        .dashboard-insight-heading > a,
-        #ticketsTable a {
-            color: #a5b4fc;
-            font-size: 12px;
-            text-decoration: none;
-        }
-
-        .activity-chart {
-            display: grid;
-            grid-template-columns: repeat(7, minmax(24px, 1fr));
-            align-items: end;
-            gap: 12px;
-            height: 190px;
-            margin-top: 20px;
-            padding-top: 12px;
-        }
-
-        .activity-chart-column {
-            display: flex;
-            height: 100%;
-            flex-direction: column;
-            align-items: center;
-            justify-content: flex-end;
-            gap: 7px;
-            color: #94a3b8;
-            font-size: 11px;
-        }
-
+        .dashboard-insight-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px; margin-bottom:28px; }
+        .dashboard-insight-card { min-width:0; padding:22px; }
+        .dashboard-insight-heading, .ticket-management-toolbar, .ticket-filters, .user-table-pagination, .user-table-pagination > div { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+        .dashboard-insight-heading h2, .ticket-management-toolbar h2 { margin:4px 0 0; color:#f8fafc; font-size:17px; }
+        .dashboard-insight-heading > a, #ticketsTable a { color:#a5b4fc; font-size:12px; text-decoration:none; }
+        .activity-chart { display:grid; grid-template-columns:repeat(7,minmax(24px,1fr)); align-items:end; gap:12px; height:190px; margin-top:20px; padding-top:12px; }
+        .activity-chart-column { display:flex; height:100%; flex-direction:column; align-items:center; justify-content:flex-end; gap:7px; color:#94a3b8; font-size:11px; }
         .activity-chart-value { color:#c7d2fe; font-size:10px; font-weight:700; }
         .activity-chart-track { display:flex; width:100%; height:130px; align-items:flex-end; overflow:hidden; border-radius:8px; background:rgba(148,163,184,.08); }
         .activity-chart-bar { display:block; width:100%; min-height:4px; border-radius:8px 8px 2px 2px; background:linear-gradient(180deg,#818cf8,#4f46e5); transition:height .25s ease; }
-        .recent-registration-list,.recent-activity-list { display:flex; flex-direction:column; gap:13px; margin-top:18px; }
+        .recent-registration-list, .recent-activity-list { display:flex; flex-direction:column; gap:13px; margin-top:18px; }
         .recent-registration { display:flex; align-items:center; gap:11px; color:inherit; text-decoration:none; }
-        .recent-registration img,.recent-registration-avatar { display:grid; width:36px; height:36px; flex:0 0 36px; place-items:center; object-fit:cover; border-radius:50%; background:#312e81; color:#c7d2fe; font-weight:700; }
-        .recent-registration strong,.recent-registration small,.recent-activity-item strong,.recent-activity-item small { display:block; }
-        .recent-registration strong,.recent-activity-item strong { color:#e2e8f0; font-size:12px; }
-        .recent-registration small,.recent-activity-item small { margin-top:4px; color:#94a3b8; font-size:10px; }
+        .recent-registration img, .recent-registration-avatar { display:grid; width:36px; height:36px; flex:0 0 36px; place-items:center; object-fit:cover; border-radius:50%; background:#312e81; color:#c7d2fe; font-weight:700; }
+        .recent-registration strong, .recent-registration small, .recent-activity-item strong, .recent-activity-item small { display:block; }
+        .recent-registration strong, .recent-activity-item strong { color:#e2e8f0; font-size:12px; }
+        .recent-registration small, .recent-activity-item small { margin-top:4px; color:#94a3b8; font-size:10px; }
         .recent-activity-item { display:flex; align-items:flex-start; gap:10px; }
         .recent-activity-dot { width:8px; height:8px; flex:0 0 8px; margin-top:4px; border-radius:50%; background:#818cf8; }
-        .empty-activity,.table-empty { color:#94a3b8; font-size:13px; text-align:center; }
+        .empty-activity, .table-empty { color:#94a3b8; font-size:13px; text-align:center; }
 
+        /* Today's shows */
+        .show-occupancy-list { display:grid; gap:14px; margin-top:18px; }
+        .show-occupancy-row strong { color:#e2e8f0; font-size:12px; }
+        .show-occupancy-row small { display:block; margin:3px 0 7px; color:#94a3b8; font-size:10px; }
+        .occupancy-track { height:7px; overflow:hidden; border-radius:99px; background:rgba(148,163,184,.15); }
+        .occupancy-track span { display:block; height:100%; border-radius:inherit; background:linear-gradient(90deg,#34d399,#06b6d4); }
+
+        /* Users */
         .user-profile-link { color:#f8fafc; font-weight:700; text-decoration:none; }
         .user-profile-link:hover { color:#a5b4fc; }
         .muted-cell { color:#64748b; font-size:11px; }
         #usersTable thead th[role="button"] { cursor:pointer; user-select:none; }
         #usersTable thead th[role="button"]:hover { color:#a5b4fc; }
         .user-table-pagination { margin-top:18px; color:#94a3b8; font-size:12px; }
-        .user-table-pagination button,.report-export-button {
-            padding:9px 12px;
-            border:1px solid var(--pro-border);
-            border-radius:9px;
-            background:rgba(255,255,255,.04);
-            color:#e2e8f0;
-            cursor:pointer;
-        }
+        .user-table-pagination button, .report-export-button { padding:9px 12px; border:1px solid var(--pro-border); border-radius:9px; background:rgba(255,255,255,.04); color:#e2e8f0; cursor:pointer; }
         .user-table-pagination button:disabled { opacity:.4; cursor:not-allowed; }
-
         .ticket-management-toolbar { margin-bottom:20px; flex-wrap:wrap; }
         .ticket-management-toolbar p { margin:5px 0 0; color:#94a3b8; font-size:12px; }
-        .ticket-filters input,.ticket-filters select,.operational-report-filters input {
-            min-width:190px;
-            padding:10px 12px;
-            border:1px solid var(--pro-border);
-            border-radius:9px;
-            background:#0b1220;
-            color:#e2e8f0;
-        }
+        .ticket-filters input, .ticket-filters select, .operational-report-filters input { min-width:190px; padding:10px 12px; border:1px solid var(--pro-border); border-radius:9px; background:#0b1220; color:#e2e8f0; }
         .ticket-user-email { display:block; margin-top:3px; color:#94a3b8; font-size:10px; }
-
-        .operational-reports-card {
-            margin-bottom:22px;
-            padding:22px;
-            border:1px solid var(--pro-border);
-            border-radius:16px;
-            background:rgba(15,20,32,.72);
-        }
+        .operational-reports-card { margin-bottom:22px; padding:22px; border:1px solid var(--pro-border); border-radius:16px; background:rgba(15,20,32,.72); }
         .report-export-button { white-space:nowrap; color:#c7d2fe; }
         .operational-report-filters { display:flex; align-items:flex-end; flex-wrap:wrap; gap:12px; margin:20px 0; }
         .operational-report-filters > label { display:grid; gap:6px; color:#94a3b8; font-size:11px; }
@@ -1196,1114 +1072,217 @@ $reports_list = $conn->query("
         .report-summary-grid strong { display:block; margin-top:6px; color:#f8fafc; font-size:17px; }
         .report-share-track { display:inline-block; width:70px; height:7px; margin-right:7px; vertical-align:middle; overflow:hidden; border-radius:99px; background:rgba(148,163,184,.15); }
         .report-share-track span { display:block; height:100%; border-radius:inherit; background:#818cf8; }
-
-        .overview-settings-card {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 18px;
-            padding: 22px 24px;
-            border: 1px solid var(--pro-border);
-            border-radius: 16px;
-            background: rgba(15, 20, 32, 0.72);
-        }
-
-        .overview-settings-card h2 {
-            margin: 3px 0 6px;
-            color: #f8fafc;
-            font-size: 18px;
-        }
-
-        .overview-settings-card p {
-            margin: 0;
-            color: #94a3b8;
-            font-size: 12px;
-        }
-
-        .overview-settings-card code {
-            color: #c4b5fd;
-        }
-
-        .overview-setting-status {
-            padding: 8px 11px;
-            border-radius: 999px;
-            background: rgba(16, 185, 129, 0.12);
-            color: #34d399;
-            font-size: 11px;
-            font-weight: 700;
-            white-space: nowrap;
-        }
-
-        .users-toolbar {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 14px;
-            flex-wrap: wrap;
-            margin-bottom: 20px;
-        }
-
-        .users-search {
-            position: relative;
-            width: min(100%, 360px);
-        }
-
-        .users-search i {
-            position: absolute;
-            top: 50%;
-            left: 13px;
-            color: #64748b;
-            transform: translateY(-50%);
-        }
-
-        .users-search input {
-            width: 100%;
-            min-height: 42px;
-            padding: 10px 12px 10px 38px;
-            border: 1px solid var(--pro-border);
-            border-radius: 10px;
-            background: rgba(5, 7, 11, 0.7);
-            color: #f8fafc;
-            font: inherit;
-            font-size: 12px;
-            box-sizing: border-box;
-        }
-
-        .user-filter-pills {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 7px;
-        }
-
-        .user-filter-pill {
-            min-height: 36px;
-            padding: 7px 11px;
-            border: 1px solid var(--pro-border);
-            border-radius: 999px;
-            background: rgba(255,255,255,0.03);
-            color: #94a3b8;
-            font-size: 11px;
-            font-weight: 700;
-            cursor: pointer;
-        }
-
-        .user-filter-pill.active {
-            border-color: rgba(129, 140, 248, 0.45);
-            background: rgba(99, 102, 241, 0.18);
-            color: #c7d2fe;
-        }
-
-        .user-filter-pill span {
-            margin-left: 5px;
-            opacity: 0.75;
-        }
-
-        .user-profile-cell {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            min-width: 190px;
-        }
-
-        .user-avatar-initial {
-            display: grid;
-            width: 36px;
-            height: 36px;
-            flex: 0 0 36px;
-            place-items: center;
-            border: 1px solid rgba(129, 140, 248, 0.25);
-            border-radius: 50%;
-            background: rgba(99, 102, 241, 0.16);
-            color: #c7d2fe;
-            font-size: 13px;
-            font-weight: 800;
-        }
-
-        .user-profile-meta strong,
-        .user-profile-meta small {
-            display: block;
-        }
-
-        .user-profile-meta strong {
-            color: #f8fafc;
-        }
-
-        .user-profile-meta small {
-            max-width: 190px;
-            margin-top: 3px;
-            color: #64748b;
-            font-size: 11px;
-            overflow-wrap: anywhere;
-        }
-
-        .user-role-badge {
-            display: inline-flex;
-            padding: 5px 9px;
-            border-radius: 999px;
-            background: rgba(148, 163, 184, 0.12);
-            color: #cbd5e1;
-            font-size: 10px;
-            font-weight: 800;
-        }
-
-        .user-role-badge.admin {
-            background: rgba(168, 85, 247, 0.15);
-            color: #d8b4fe;
-        }
-
-        .user-activity-pill {
-            display: inline-flex;
-            align-items: center;
-            gap: 5px;
-            padding: 5px 8px;
-            border-radius: 999px;
-            background: rgba(56, 189, 248, 0.1);
-            color: #7dd3fc;
-            font-size: 10px;
-            font-weight: 700;
-        }
-
-        .booking-status-badge {
-            display: block;
-            width: max-content;
-            max-width: 100%;
-            padding: 5px 8px;
-            border: 1px solid rgba(16, 185, 129, 0.22);
-            border-radius: 999px;
-            background: rgba(16, 185, 129, 0.1);
-            color: #34d399;
-            font-size: 10px;
-            font-weight: 800;
-        }
-
-        .booking-status-badge.cancelled {
-            border-color: rgba(239, 68, 68, 0.35);
-            background: rgba(220, 38, 38, 0.14);
-            color: #ef4444;
-        }
-
-        .booking-status-badge.payment {
-            border-color: rgba(148, 163, 184, 0.2);
-            background: rgba(148, 163, 184, 0.08);
-            color: #cbd5e1;
-        }
-
-        .booking-status-form {
-            display: grid;
-            gap: 5px;
-            min-width: 128px;
-            margin-top: 7px;
-        }
-
-        .booking-status-form select {
-            width: 100%;
-            min-height: 34px;
-            padding: 5px 7px;
-            border: 1px solid var(--status-color, var(--pro-border));
-            border-radius: 7px;
-            background: var(--status-background, rgba(5, 7, 11, 0.75));
-            color: var(--status-color, #cbd5e1);
-            font-size: 10px;
-            font-weight: 700;
-        }
-
-        /* --- LIVE DYNAMIC BACKGROUND GLOW EFFECTS --- */
-        .live-bg-container {
-            position: fixed;
-            top: 0;
-            left: 0;
-            width: 100%;
-            height: 100%;
-            overflow: hidden;
-            z-index: -1;
-            pointer-events: none;
-        }
-
-        .glow-orb {
-            position: absolute;
-            border-radius: 50%;
-            filter: blur(120px);
-            opacity: 0.35;
-            animation: floatGlow 12s infinite alternate ease-in-out;
-        }
-
-        .orb-1 {
-            width: 450px;
-            height: 450px;
-            background: #6366f1;
-            top: -100px;
-            left: -100px;
-            animation-duration: 14s;
-        }
-
-        .orb-2 {
-            width: 500px;
-            height: 500px;
-            background: #a855f7;
-            bottom: -150px;
-            right: -100px;
-            animation-duration: 18s;
-            animation-delay: -3s;
-        }
-
-        .orb-3 {
-            width: 350px;
-            height: 350px;
-            background: #06b6d4;
-            top: 40%;
-            left: 30%;
-            animation-duration: 10s;
-            animation-delay: -6s;
-            opacity: 0.2;
-        }
-
-        @keyframes floatGlow {
-            0% {
-                transform: translate(0px, 0px) scale(1);
-            }
-            50% {
-                transform: translate(60px, 80px) scale(1.15);
-            }
-            100% {
-                transform: translate(-40px, 50px) scale(0.9);
-            }
-        }
-
-        h1, h2, h3, h4, h5 { font-family: 'Outfit', sans-serif; }
-
-        /* Pro Admin Topbar with Glassmorphism */
-        .pro-topbar {
-            background: rgba(11, 15, 25, 0.65);
-            backdrop-filter: blur(20px);
-            -webkit-backdrop-filter: blur(20px);
-            border-bottom: 1px solid var(--pro-border);
-            padding: 18px 40px;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            position: sticky;
-            top: 0;
-            z-index: 1000;
-            box-shadow: 0 10px 30px rgba(0,0,0,0.3);
-        }
-
-        .pro-logo {
-            display: flex;
-            align-items: center;
-            gap: 14px;
-            font-size: 21px;
-            font-weight: 800;
-            color: #fff;
-            letter-spacing: -0.5px;
-        }
-        .pro-logo-icon {
-            width: 40px;
-            height: 40px;
-            background: linear-gradient(135deg, #6366f1, #a855f7);
-            border-radius: 10px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            color: #fff;
-            font-size: 18px;
-            box-shadow: 0 8px 20px rgba(99, 102, 241, 0.4);
-        }
-
-        .pro-badge {
-            background: linear-gradient(135deg, rgba(99,102,241,0.2), rgba(168,85,247,0.2));
-            color: #a5b4fc;
-            border: 1px solid rgba(99, 102, 241, 0.3);
-            font-size: 10px;
-            padding: 4px 10px;
-            border-radius: 6px;
-            font-weight: 700;
-            letter-spacing: 1px;
-            text-transform: uppercase;
-        }
-
-        /* Container */
-        .pro-container {
-            max-width: 1500px;
-            margin: 35px auto;
-            padding: 0 30px 80px 30px;
-            position: relative;
-            z-index: 1;
-        }
-
-        /* Luxury Glass Cards */
-        .pro-card {
-            background: var(--pro-surface);
-            backdrop-filter: blur(16px);
-            -webkit-backdrop-filter: blur(16px);
-            border: 1px solid var(--pro-border);
-            border-radius: 20px;
-            box-shadow: 0 20px 40px rgba(0,0,0,0.4);
-            transition: transform 0.3s ease, border-color 0.3s ease;
-        }
-
-        .pro-card:hover {
-            border-color: rgba(99, 102, 241, 0.25);
-        }
-
-        /* Pro Custom Tabs */
-        .pro-tabs-wrapper {
-            display: flex;
-            gap: 12px;
-            margin-bottom: 30px;
-            background: rgba(11, 15, 25, 0.5);
-            backdrop-filter: blur(12px);
-            padding: 8px;
-            border-radius: 14px;
-            border: 1px solid var(--pro-border);
-            width: fit-content;
-        }
-
-        .pro-tab-btn {
-            background: transparent;
-            border: none;
-            color: #94a3b8;
-            padding: 12px 22px;
-            font-size: 14px;
-            font-weight: 600;
-            border-radius: 10px;
-            cursor: pointer;
-            display: inline-flex;
-            align-items: center;
-            gap: 10px;
-            transition: all 0.25s ease;
-            font-family: 'Outfit', sans-serif;
-        }
-
-        .pro-tab-btn:hover {
-            color: #fff;
-            background: rgba(255, 255, 255, 0.04);
-        }
-
-        .pro-tab-btn.active {
-            background: linear-gradient(135deg, #6366f1, #4f46e5);
-            color: #fff;
-            box-shadow: 0 8px 20px rgba(99, 102, 241, 0.35);
-        }
-
-        /* Pro Table Enhancements */
-        .pro-table {
-            width: 100%;
-            border-collapse: separate;
-            border-spacing: 0;
-        }
-
-        .pro-table th {
-            background: rgba(5, 7, 11, 0.6);
-            color: #94a3b8;
-            font-weight: 600;
-            font-size: 12px;
-            text-transform: uppercase;
-            letter-spacing: 0.8px;
-            padding: 16px 18px;
-            border-bottom: 1px solid var(--pro-border);
-            font-family: 'Outfit', sans-serif;
-        }
-
-        .pro-table td {
-            padding: 16px 18px;
-            border-bottom: 1px solid var(--pro-border);
-            font-size: 14px;
-            color: #cbd5e1;
-            vertical-align: middle;
-        }
-
-        .pro-table tbody tr {
-            transition: background 0.2s ease;
-        }
-
-        .pro-table tbody tr:hover {
-            background: var(--pro-surface-hover);
-        }
-
-        .table-responsive {
-            max-width: 100%;
-            overflow-x: auto;
-        }
-
-        #usersTab .pro-table {
-            min-width: 1040px;
-        }
-
-        .account-actions {
-            display: flex;
-            align-items: center;
-            gap: 7px;
-            min-width: 330px;
-        }
-
-        .account-actions form {
-            margin: 0;
-        }
-
-        .account-edit-button,
-        .account-status-button,
-        .account-delete-button {
-            min-height: 36px;
-            padding: 8px 10px;
-            border-radius: 8px;
-            font-size: 12px;
-            font-weight: 700;
-            white-space: nowrap;
-            cursor: pointer;
-        }
-
-        .account-edit-button {
-            color: #c4b5fd;
-            background: rgba(139, 92, 246, 0.12);
-            border: 1px solid rgba(139, 92, 246, 0.28);
-        }
-
-        .account-status-button {
-            color: #fbbf24;
-            background: rgba(245, 158, 11, 0.1);
-            border: 1px solid rgba(245, 158, 11, 0.25);
-        }
-
-        .account-status-button.reactivate {
-            color: #34d399;
-            background: rgba(16, 185, 129, 0.1);
-            border-color: rgba(16, 185, 129, 0.25);
-        }
-
-        .account-delete-button {
-            color: #f87171;
-            background: rgba(239, 68, 68, 0.1);
-            border: 1px solid rgba(239, 68, 68, 0.25);
-            min-height: 44px;
-            padding: 10px 12px;
-        }
-
-        .account-badge {
-            display: inline-flex;
-            align-items: center;
-            border-radius: 999px;
-            padding: 5px 9px;
-            font-size: 11px;
-            font-weight: 700;
-        }
-
-        .account-badge.active,
-        .account-badge.verified {
-            color: #34d399;
-            background: rgba(16, 185, 129, 0.12);
-        }
-
-        .account-badge.suspended,
-        .account-badge.unverified {
-            color: #fbbf24;
-            background: rgba(245, 158, 11, 0.12);
-        }
-
-        .account-modal {
-            position: fixed;
-            inset: 0;
-            z-index: 10000;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            padding: 18px;
-            overflow-y: auto;
-            background: rgba(2, 4, 10, 0.82);
-            backdrop-filter: blur(10px);
-        }
-
-        .account-modal-card {
-            width: min(100%, 620px);
-            max-height: calc(100dvh - 36px);
-            overflow-y: auto;
-            padding: 24px;
-            border: 1px solid rgba(99, 102, 241, 0.26);
-            border-radius: 18px;
-            background: #0e131f;
-            box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
-        }
-
-        .account-modal-header,
-        .account-modal-actions {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 12px;
-        }
-
-        .account-modal-header {
-            margin-bottom: 20px;
-        }
-
-        .account-modal-kicker {
-            color: #a5b4fc;
-            font-size: 10px;
-            font-weight: 800;
-            letter-spacing: 1.2px;
-        }
-
-        .account-modal-header h2 {
-            margin-top: 4px;
-            color: #fff;
-            font-size: 22px;
-        }
-
-        .account-modal-close {
-            width: 38px;
-            height: 38px;
-            color: #cbd5e1;
-            border: 1px solid var(--pro-border);
-            border-radius: 10px;
-            background: rgba(255,255,255,0.04);
-            font-size: 24px;
-            cursor: pointer;
-        }
-
-        .account-form-grid {
-            display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 15px;
-        }
-
-        .account-form-grid label {
-            display: grid;
-            gap: 7px;
-            color: #cbd5e1;
-            font-size: 12px;
-            font-weight: 700;
-        }
-
-        .account-password-field {
-            grid-column: 1 / -1;
-        }
-
-        .account-form-grid input,
-        .account-form-grid select {
-            width: 100%;
-            min-height: 42px;
-            padding: 10px 12px;
-            color: #f8fafc;
-            border: 1px solid var(--pro-border);
-            border-radius: 9px;
-            background: #080b12;
-            font: inherit;
-        }
-
-        .account-modal-actions {
-            justify-content: flex-end;
-            margin-top: 22px;
-        }
-
-        .account-cancel-button,
-        .account-save-button {
-            min-height: 42px;
-            padding: 10px 15px;
-            border-radius: 9px;
-            font-weight: 700;
-            cursor: pointer;
-        }
-
+        .overview-settings-card { display:flex; align-items:center; justify-content:space-between; gap:18px; padding:22px 24px; border:1px solid var(--pro-border); border-radius:16px; background:rgba(15,20,32,.72); }
+        .overview-settings-card h2 { margin:3px 0 6px; color:#f8fafc; font-size:18px; }
+        .overview-settings-card p { margin:0; color:#94a3b8; font-size:12px; }
+        .overview-settings-card code { color:#c4b5fd; }
+        .overview-setting-status { padding:8px 11px; border-radius:999px; background:rgba(16,185,129,.12); color:#34d399; font-size:11px; font-weight:700; white-space:nowrap; }
+        .users-toolbar { display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap; margin-bottom:20px; }
+        .users-search { position:relative; width:min(100%,360px); }
+        .users-search i { position:absolute; top:50%; left:13px; color:#64748b; transform:translateY(-50%); }
+        .users-search input { width:100%; min-height:42px; padding:10px 12px 10px 38px; border:1px solid var(--pro-border); border-radius:10px; background:rgba(5,7,11,.7); color:#f8fafc; font:inherit; font-size:12px; box-sizing:border-box; }
+        .user-filter-pills { display:flex; flex-wrap:wrap; gap:7px; }
+        .user-filter-pill { min-height:36px; padding:7px 11px; border:1px solid var(--pro-border); border-radius:999px; background:rgba(255,255,255,.03); color:#94a3b8; font-size:11px; font-weight:700; cursor:pointer; }
+        .user-filter-pill.active { border-color:rgba(129,140,248,.45); background:rgba(99,102,241,.18); color:#c7d2fe; }
+        .user-filter-pill span { margin-left:5px; opacity:.75; }
+        .user-profile-cell { display:flex; align-items:center; gap:10px; min-width:190px; }
+        .user-avatar-initial { display:grid; width:36px; height:36px; flex:0 0 36px; place-items:center; object-fit:cover; border:1px solid rgba(129,140,248,.25); border-radius:50%; background:rgba(99,102,241,.16); color:#c7d2fe; font-size:13px; font-weight:800; }
+        .user-avatar-preview { width:36px; height:36px; flex:0 0 36px; padding:0; border:0; border-radius:50%; background:transparent; cursor:zoom-in; }
+        .user-avatar-preview .user-avatar-initial { width:36px; height:36px; }
+        .profile-preview-image { max-width:min(80vw,560px); max-height:75vh; border:1px solid var(--pro-border); border-radius:14px; object-fit:contain; }
+        .user-profile-meta strong, .user-profile-meta small { display:block; }
+        .user-role-badge { display:inline-flex; padding:5px 9px; border-radius:999px; background:rgba(148,163,184,.12); color:#cbd5e1; font-size:10px; font-weight:800; }
+        .user-role-badge.admin { background:rgba(168,85,247,.15); color:#d8b4fe; }
+        .user-activity-pill { display:inline-flex; align-items:center; gap:5px; padding:5px 8px; border-radius:999px; background:rgba(56,189,248,.1); color:#7dd3fc; font-size:10px; font-weight:700; }
+
+        /* Booking badges */
+        .booking-status-badge { display:block; width:max-content; max-width:100%; padding:5px 8px; border:1px solid rgba(16,185,129,.22); border-radius:999px; background:rgba(16,185,129,.1); color:#34d399; font-size:10px; font-weight:800; }
+        .booking-status-badge.cancelled { border-color:rgba(239,68,68,.35); background:rgba(220,38,38,.14); color:#ef4444; }
+        .booking-status-badge.payment { border-color:rgba(148,163,184,.2); background:rgba(148,163,184,.08); color:#cbd5e1; }
+        .booking-status-badge.preorder { border-color:rgba(168,85,247,.3); background:rgba(168,85,247,.12); color:#d8b4fe; }
+        .booking-status-form { display:grid; gap:5px; min-width:128px; margin-top:7px; }
+        .booking-status-form select { width:100%; min-height:34px; padding:5px 7px; border:1px solid var(--status-color,var(--pro-border)); border-radius:7px; background:var(--status-background,rgba(5,7,11,.75)); color:var(--status-color,#cbd5e1); font-size:10px; font-weight:700; }
+        .show-date-chip { display:inline-block; padding:4px 8px; border-radius:8px; background:rgba(168,85,247,.12); color:#d8b4fe; font-size:11px; font-weight:700; white-space:nowrap; }
+        .movie-preorder-toolbar { display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap; margin-bottom:20px; padding:16px; border:1px solid var(--pro-border); border-radius:12px; background:rgba(255,255,255,.025); }
+        .movie-preorder-toolbar p { margin:4px 0 0; color:#94a3b8; font-size:12px; }
+        .movie-preorder-toolbar label { display:grid; gap:6px; color:#94a3b8; font-size:11px; font-weight:700; }
+        .movie-preorder-toolbar input { min-height:38px; padding:7px 10px; border:1px solid var(--pro-border); border-radius:8px; background:#0b1220; color:#e2e8f0; font:inherit; }
+        .movie-preorder-link { display:inline-flex; align-items:center; gap:6px; padding:7px 10px; border:1px solid rgba(129,140,248,.3); border-radius:8px; background:rgba(99,102,241,.12); color:#c7d2fe; font-size:11px; font-weight:750; text-decoration:none; white-space:nowrap; }
+
+        /* Archive box */
+        .archive-toolbar { display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap; margin-bottom:22px; }
+        .archive-movie-group { margin-bottom:16px; border:1px solid var(--pro-border); border-radius:14px; background:rgba(255,255,255,.02); overflow:hidden; }
+        .archive-movie-group > summary { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:16px 18px; cursor:pointer; list-style:none; color:#f8fafc; font:700 15px 'Outfit',sans-serif; }
+        .archive-movie-group > summary::-webkit-details-marker { display:none; }
+        .archive-movie-group > summary i.fa-chevron-down { transition:transform .2s ease; color:#818cf8; font-size:12px; }
+        .archive-movie-group[open] > summary i.fa-chevron-down { transform:rotate(180deg); }
+        .archive-movie-title { display:flex; align-items:center; gap:10px; }
+        .archive-count { padding:3px 9px; border-radius:999px; background:rgba(239,68,68,.12); color:#f87171; font-size:11px; font-weight:700; }
+        .archive-table-wrap { padding:0 12px 12px; }
+        .archive-actions { display:flex; gap:7px; }
+        .archive-actions form { margin:0; }
+        .archive-restore-btn, .archive-purge-btn { min-height:34px; padding:7px 10px; border-radius:8px; font-size:12px; font-weight:700; cursor:pointer; white-space:nowrap; }
+        .archive-restore-btn { color:#34d399; background:rgba(16,185,129,.1); border:1px solid rgba(16,185,129,.25); }
+        .archive-purge-btn { color:#f87171; background:rgba(239,68,68,.1); border:1px solid rgba(239,68,68,.25); }
+        .archive-empty { padding:60px 20px; text-align:center; color:#94a3b8; }
+        .archive-empty i { display:block; margin-bottom:14px; font-size:34px; color:#475569; }
+
+        /* Background orbs */
+        .live-bg-container { position:fixed; top:0; left:0; width:100%; height:100%; overflow:hidden; z-index:-1; pointer-events:none; }
+        .glow-orb { position:absolute; border-radius:50%; filter:blur(120px); opacity:.35; animation:floatGlow 12s infinite alternate ease-in-out; }
+        .orb-1 { width:450px; height:450px; background:#6366f1; top:-100px; left:-100px; animation-duration:14s; }
+        .orb-2 { width:500px; height:500px; background:#a855f7; bottom:-150px; right:-100px; animation-duration:18s; animation-delay:-3s; }
+        .orb-3 { width:350px; height:350px; background:#06b6d4; top:40%; left:30%; animation-duration:10s; animation-delay:-6s; opacity:.2; }
+        @keyframes floatGlow { 0% { transform:translate(0,0) scale(1); } 50% { transform:translate(60px,80px) scale(1.15); } 100% { transform:translate(-40px,50px) scale(.9); } }
+        @media (prefers-reduced-motion: reduce) { .glow-orb { animation:none; } }
+
+        .pro-container { max-width:1500px; margin:35px auto; padding:0 30px 80px; position:relative; z-index:1; }
+        .pro-card { background:var(--pro-surface); backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px); border:1px solid var(--pro-border); border-radius:20px; box-shadow:0 20px 40px rgba(0,0,0,.4); transition:border-color .3s ease; }
+        .pro-card:hover { border-color:rgba(99,102,241,.25); }
+        .pro-table { width:100%; border-collapse:separate; border-spacing:0; }
+        .pro-table th { background:rgba(5,7,11,.6); color:#94a3b8; font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:.8px; padding:16px 18px; border-bottom:1px solid var(--pro-border); font-family:'Outfit',sans-serif; text-align:left; }
+        .pro-table td { padding:16px 18px; border-bottom:1px solid var(--pro-border); font-size:14px; color:#cbd5e1; vertical-align:middle; }
+        .pro-table tbody tr { transition:background .2s ease; }
+        .pro-table tbody tr:hover { background:var(--pro-surface-hover); }
+        .table-responsive { max-width:100%; overflow-x:auto; }
+        #usersTab .pro-table { min-width:1180px; }
+        #bookingsTable { min-width:1100px; }
+
+        /* Account actions + modals */
+        .account-actions { display:flex; align-items:center; gap:7px; min-width:410px; }
+        .account-actions form { margin:0; }
+        .account-profile-button, .account-edit-button, .account-status-button, .account-delete-button { min-height:36px; padding:8px 10px; border-radius:8px; font-size:12px; font-weight:700; white-space:nowrap; cursor:pointer; }
+        .account-profile-button { color:#7dd3fc; background:rgba(56,189,248,.09); border:1px solid rgba(56,189,248,.22); }
+        .account-edit-button { color:#c4b5fd; background:rgba(139,92,246,.12); border:1px solid rgba(139,92,246,.28); }
+        .account-status-button { color:#fbbf24; background:rgba(245,158,11,.1); border:1px solid rgba(245,158,11,.25); }
+        .account-status-button.reactivate { color:#34d399; background:rgba(16,185,129,.1); border-color:rgba(16,185,129,.25); }
+        .account-delete-button { color:#f87171; background:rgba(239,68,68,.1); border:1px solid rgba(239,68,68,.25); min-height:44px; padding:10px 12px; }
+        .account-badge { display:inline-flex; align-items:center; border-radius:999px; padding:5px 9px; font-size:11px; font-weight:700; }
+        .account-badge.active, .account-badge.verified { color:#34d399; background:rgba(16,185,129,.12); }
+        .account-badge.suspended, .account-badge.unverified { color:#fbbf24; background:rgba(245,158,11,.12); }
+        .account-badge.active::before, .account-badge.suspended::before { content:""; width:6px; height:6px; margin-right:6px; border-radius:50%; background:currentColor; }
+        .account-modal { position:fixed; inset:0; z-index:10000; display:flex; align-items:center; justify-content:center; padding:18px; overflow-y:auto; background:rgba(2,4,10,.82); backdrop-filter:blur(10px); }
+        .account-modal-card { width:min(100%,620px); max-height:calc(100dvh - 36px); overflow-y:auto; padding:24px; border:1px solid rgba(99,102,241,.26); border-radius:18px; background:#0e131f; box-shadow:0 24px 70px rgba(0,0,0,.55); }
+        .account-modal-header, .account-modal-actions { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+        .account-modal-header { margin-bottom:20px; }
+        .account-modal-kicker { color:#a5b4fc; font-size:10px; font-weight:800; letter-spacing:1.2px; }
+        .account-modal-header h2 { margin-top:4px; color:#fff; font-size:22px; }
+        .account-modal-close { width:38px; height:38px; color:#cbd5e1; border:1px solid var(--pro-border); border-radius:10px; background:rgba(255,255,255,.04); font-size:24px; cursor:pointer; }
+        .account-form-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:15px; }
+        .account-form-grid label { display:grid; gap:7px; color:#cbd5e1; font-size:12px; font-weight:700; }
+        .account-password-field { grid-column:1/-1; }
+        .account-form-grid input, .account-form-grid select { width:100%; min-height:42px; padding:10px 12px; color:#f8fafc; border:1px solid var(--pro-border); border-radius:9px; background:#080b12; font:inherit; box-sizing:border-box; }
+        .account-modal-actions { justify-content:flex-end; margin-top:22px; }
+        .account-cancel-button, .account-save-button { min-height:42px; padding:10px 15px; border-radius:9px; font-weight:700; cursor:pointer; }
         .account-confirm-card { max-width:480px; }
         .account-confirm-message { margin:0; color:#cbd5e1; line-height:1.6; }
+        .account-profile-modal { max-width:560px; }
+        .account-profile-summary { display:flex; align-items:center; gap:13px; padding:16px; border:1px solid var(--pro-border); border-radius:13px; background:rgba(255,255,255,.025); }
+        .account-profile-avatar { display:grid; width:48px; height:48px; flex:0 0 48px; place-items:center; border-radius:50%; background:linear-gradient(135deg,#6366f1,#0ea5e9); color:#fff; font:800 18px 'Outfit',sans-serif; }
+        .account-profile-summary strong, .account-profile-summary small { display:block; }
+        .account-profile-summary strong { color:#f8fafc; font-size:15px; }
+        .account-profile-summary small { margin-top:4px; color:#94a3b8; font-size:12px; }
+        .account-profile-details { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 18px; margin:16px 0 0; }
+        .account-profile-details > div { padding:13px 0; border-bottom:1px solid var(--pro-border); }
+        .account-profile-details dt { color:#64748b; font-size:10px; font-weight:800; letter-spacing:.8px; text-transform:uppercase; }
+        .account-profile-details dd { margin:5px 0 0; color:#e2e8f0; font-size:12px; overflow-wrap:anywhere; }
+        .account-modal-actions a { display:inline-flex; align-items:center; text-decoration:none; }
+        .account-cancel-button { color:#cbd5e1; border:1px solid var(--pro-border); background:transparent; }
+        .account-save-button { color:#fff; border:0; background:linear-gradient(135deg,#6366f1,#4f46e5); }
 
-        .account-cancel-button {
-            color: #cbd5e1;
-            border: 1px solid var(--pro-border);
-            background: transparent;
+        /* Reports */
+        .reports-toolbar { display:flex; align-items:center; justify-content:space-between; gap:18px; flex-wrap:wrap; margin-bottom:22px; }
+        .report-filter-label { display:flex; align-items:center; gap:10px; color:#94a3b8; font-size:13px; }
+        .report-status-filter, .report-update-form textarea { background:rgba(5,7,11,.8); color:#e2e8f0; border:1px solid var(--pro-border); border-radius:8px; padding:8px 10px; font:inherit; }
+        .report-table { min-width:980px; }
+        .report-detail-cell { min-width:260px; max-width:400px; }
+        .report-detail-cell details { margin-top:8px; }
+        .report-detail-cell summary { color:#a5b4fc; cursor:pointer; font-size:12px; }
+        .report-message, .report-note-preview { white-space:normal; overflow-wrap:anywhere; line-height:1.5; }
+        .report-user-email { display:block; color:#64748b; font-size:12px; overflow-wrap:anywhere; }
+        .report-status-badge { display:inline-block; padding:5px 9px; border-radius:999px; background:rgba(245,158,11,.12); color:#fbbf24; font-size:12px; font-weight:700; }
+        .report-status-badge.reviewed { background:rgba(99,102,241,.15); color:#a5b4fc; }
+        .report-status-badge.resolved { background:rgba(16,185,129,.15); color:#34d399; }
+        .report-update-form { display:grid; gap:8px; min-width:170px; }
+        .report-update-form textarea { width:100%; resize:vertical; box-sizing:border-box; }
+        .report-action-btn, .report-delete-btn { min-height:38px; border-radius:8px; padding:8px 10px; font-weight:700; cursor:pointer; }
+        .report-action-btn { color:#fff; background:linear-gradient(135deg,#6366f1,#4f46e5); border:0; }
+        .report-delete-btn { margin-top:8px; color:#f87171; background:rgba(239,68,68,.12); border:1px solid rgba(239,68,68,.3); }
+        .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+        .flash-banner { padding:16px 20px; border-radius:12px; margin-bottom:30px; display:flex; align-items:center; gap:12px; font-weight:500; }
+        .flash-banner.success { background:rgba(16,185,129,.12); border:1px solid rgba(16,185,129,.35); color:#34d399; }
+        .flash-banner.error { background:rgba(239,68,68,.12); border:1px solid rgba(239,68,68,.35); color:#f87171; }
+        .flash-banner i { font-size:20px; }
+        :focus-visible { outline:2px solid #818cf8; outline-offset:2px; }
+
+        @media (max-width:760px) {
+            body { padding-left:0; }
+            .admin-sidebar { transform:translateX(-100%); transition:transform .22s ease; }
+            body.admin-sidebar-open .admin-sidebar { transform:translateX(0); }
+            .admin-sidebar-backdrop { position:fixed; inset:0; z-index:1150; background:rgba(0,0,0,.62); }
+            body.admin-sidebar-open .admin-sidebar-backdrop { display:block; }
+            .admin-menu-toggle { display:grid; place-items:center; flex:0 0 40px; }
+            .pro-topbar { padding:11px 14px; gap:10px; justify-content:space-between; }
+            .admin-topbar-left { min-width:0; gap:9px; }
+            .pro-logo { gap:6px; font-size:13px; }
+            .pro-logo-icon { width:30px; height:30px; }
+            .pro-badge, .admin-indicator, .admin-profile-pill strong { display:none; }
+            .admin-profile-pill { gap:0; padding:4px; }
+            .admin-notification-link { width:36px; height:36px; }
+            .admin-topbar-actions { gap:7px; }
+            .pro-container { margin:22px auto; padding:0 14px 50px; }
+            .admin-page-title { font-size:24px; }
+            .admin-page-actions { width:100%; }
+            .admin-page-actions > * { flex:1 1 auto; }
+            .users-toolbar { align-items:stretch; }
+            .users-search { width:100%; }
+            .users-summary-row { align-items:flex-start; flex-direction:column; }
+            .user-filter-pills { overflow-x:auto; flex-wrap:nowrap; padding-bottom:4px; }
+            .user-filter-pill { flex:0 0 auto; }
+            .tab-pane.pro-card { padding:16px !important; }
+            .report-table { min-width:920px; }
+            .dashboard-insight-grid { grid-template-columns:minmax(0,1fr); }
+            .ticket-filters, .operational-report-filters { width:100%; flex-wrap:wrap; }
+            .ticket-filters > *, .operational-report-filters > label, .operational-report-filters > button { flex:1 1 180px; }
+            .operational-report-filters .report-inline-search { margin-left:0; }
+            .account-modal { align-items:flex-start; padding:12px; }
+            .account-modal-card { max-height:calc(100dvh - 24px); padding:18px; }
+        }
+        @media (max-width:400px) {
+            .overview-settings-card { align-items:flex-start; flex-direction:column; padding:18px; }
+            .user-table-pagination, .ticket-management-toolbar { align-items:flex-start; flex-direction:column; }
+            .account-form-grid { grid-template-columns:minmax(0,1fr); }
+            .account-modal-actions { flex-direction:column-reverse; align-items:stretch; }
+            .account-modal-actions button { width:100%; }
+            .admin-theme-selector { min-width:76px !important; width:76px; padding-left:6px; padding-right:4px; font-size:10px; }
+            .admin-profile-pill { display:none; }
         }
 
-        .account-save-button {
-            color: #fff;
-            border: 0;
-            background: linear-gradient(135deg, #6366f1, #4f46e5);
-        }
-
-        .reports-toolbar {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 18px;
-            flex-wrap: wrap;
-            margin-bottom: 22px;
-        }
-
-        .report-filter-label {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            color: #94a3b8;
-            font-size: 13px;
-        }
-
-        .report-status-filter,
-        .report-update-form textarea {
-            background: rgba(5, 7, 11, 0.8);
-            color: #e2e8f0;
-            border: 1px solid var(--pro-border);
-            border-radius: 8px;
-            padding: 8px 10px;
-            font: inherit;
-        }
-
-        .report-table {
-            min-width: 980px;
-        }
-
-        .report-detail-cell {
-            min-width: 260px;
-            max-width: 400px;
-        }
-
-        .report-detail-cell details {
-            margin-top: 8px;
-        }
-
-        .report-detail-cell summary {
-            color: #a5b4fc;
-            cursor: pointer;
-            font-size: 12px;
-        }
-
-        .report-message,
-        .report-note-preview {
-            white-space: normal;
-            overflow-wrap: anywhere;
-            line-height: 1.5;
-        }
-
-        .report-user-email {
-            display: block;
-            color: #64748b;
-            font-size: 12px;
-            overflow-wrap: anywhere;
-        }
-
-        .report-status-badge {
-            display: inline-block;
-            padding: 5px 9px;
-            border-radius: 999px;
-            background: rgba(245, 158, 11, 0.12);
-            color: #fbbf24;
-            font-size: 12px;
-            font-weight: 700;
-        }
-
-        .report-status-badge.reviewed {
-            background: rgba(99, 102, 241, 0.15);
-            color: #a5b4fc;
-        }
-
-        .report-status-badge.resolved {
-            background: rgba(16, 185, 129, 0.15);
-            color: #34d399;
-        }
-
-        .report-update-form {
-            display: grid;
-            gap: 8px;
-            min-width: 170px;
-        }
-
-        .report-update-form textarea {
-            width: 100%;
-            resize: vertical;
-            box-sizing: border-box;
-        }
-
-        .report-action-btn,
-        .report-delete-btn {
-            min-height: 38px;
-            border-radius: 8px;
-            padding: 8px 10px;
-            font-weight: 700;
-            cursor: pointer;
-        }
-
-        .report-action-btn {
-            color: #fff;
-            background: linear-gradient(135deg, #6366f1, #4f46e5);
-            border: 0;
-        }
-
-        .report-delete-btn {
-            margin-top: 8px;
-            color: #f87171;
-            background: rgba(239, 68, 68, 0.12);
-            border: 1px solid rgba(239, 68, 68, 0.3);
-        }
-
-        .sr-only {
-            position: absolute;
-            width: 1px;
-            height: 1px;
-            padding: 0;
-            margin: -1px;
-            overflow: hidden;
-            clip: rect(0, 0, 0, 0);
-            white-space: nowrap;
-            border: 0;
-        }
-
-        @media (max-width: 760px) {
-            body {
-                padding-left: 0;
-            }
-
-            .admin-sidebar {
-                transform: translateX(-100%);
-                transition: transform 0.22s ease;
-            }
-
-            body.admin-sidebar-open .admin-sidebar {
-                transform: translateX(0);
-            }
-
-            .admin-sidebar-backdrop {
-                position: fixed;
-                inset: 0;
-                z-index: 1150;
-                background: rgba(0, 0, 0, 0.62);
-            }
-
-            body.admin-sidebar-open .admin-sidebar-backdrop {
-                display: block;
-            }
-
-            .admin-menu-toggle {
-                display: grid;
-                place-items: center;
-                flex: 0 0 40px;
-            }
-
-            .pro-topbar {
-                padding: 11px 14px;
-                gap: 10px;
-            }
-
-            .admin-topbar-left {
-                min-width: 0;
-                gap: 9px;
-            }
-
-            .pro-topbar {
-                justify-content: space-between;
-            }
-
-            .pro-logo {
-                gap: 6px;
-                font-size: 13px;
-            }
-
-            .pro-logo-icon {
-                width: 30px;
-                height: 30px;
-            }
-
-            .pro-badge {
-                font-size: 9px;
-                padding: 4px 6px;
-                display: none;
-            }
-
-            .admin-profile {
-                display: none;
-            }
-
-            .admin-indicator {
-                display: none;
-            }
-
-            .admin-profile-pill {
-                gap: 0;
-                padding: 4px;
-            }
-
-            .admin-profile-pill strong {
-                display: none;
-            }
-
-            .admin-notification-link {
-                width: 36px;
-                height: 36px;
-            }
-
-            .admin-topbar-actions {
-                gap: 7px;
-            }
-
-            .pro-container {
-                margin: 22px auto;
-                padding: 0 14px 50px;
-            }
-
-            .admin-page-title {
-                font-size: 24px;
-            }
-
-            .admin-page-actions {
-                width: 100%;
-            }
-
-            .admin-page-actions > * {
-                flex: 1 1 auto;
-            }
-
-            .users-toolbar {
-                align-items: stretch;
-            }
-
-            .users-search {
-                width: 100%;
-            }
-
-            .user-filter-pills {
-                overflow-x: auto;
-                flex-wrap: nowrap;
-                padding-bottom: 4px;
-            }
-
-            .user-filter-pill {
-                flex: 0 0 auto;
-            }
-
-            .pro-tabs-wrapper {
-                width: 100%;
-                box-sizing: border-box;
-                overflow-x: auto;
-                gap: 6px;
-                padding: 6px;
-            }
-
-            .pro-tab-btn {
-                flex: 0 0 auto;
-                white-space: nowrap;
-                padding: 10px 12px;
-                font-size: 12px;
-            }
-
-            .tab-pane.pro-card {
-                padding: 16px !important;
-            }
-
-            .report-table {
-                min-width: 920px;
-            }
-
-            .dashboard-insight-grid {
-                grid-template-columns: minmax(0, 1fr);
-            }
-
-            .ticket-filters,
-            .operational-report-filters {
-                width: 100%;
-                flex-wrap: wrap;
-            }
-
-            .ticket-filters > *,
-            .operational-report-filters > label,
-            .operational-report-filters > button {
-                flex: 1 1 180px;
-            }
-
-            .operational-report-filters .report-inline-search {
-                margin-left: 0;
-            }
-
-            .account-modal {
-                align-items: flex-start;
-                padding: 12px;
-            }
-
-            .account-modal-card {
-                max-height: calc(100dvh - 24px);
-                padding: 18px;
-            }
-        }
-
-        @media (max-width: 400px) {
-            .pro-logo {
-                font-size: 13px;
-            }
-
-            .pro-badge {
-                display: none;
-            }
-
-            .admin-profile-pill > span:last-child {
-                display: none;
-            }
-
-            .pro-topbar > div:last-child > a {
-                padding: 8px 10px !important;
-            }
-
-            .overview-settings-card {
-                align-items: flex-start;
-                flex-direction: column;
-                padding: 18px;
-            }
-
-            .user-table-pagination,
-            .ticket-management-toolbar {
-                align-items: flex-start;
-                flex-direction: column;
-            }
-
-            .account-form-grid {
-                grid-template-columns: minmax(0, 1fr);
-            }
-
-            .account-modal-actions {
-                flex-direction: column-reverse;
-                align-items: stretch;
-            }
-
-            .account-modal-actions button {
-                width: 100%;
-            }
-        }
-
-        html[data-theme="light"] body {
-            background: #f4f6fb !important;
-            color: #172033 !important;
-        }
-
-        html[data-theme="light"] .live-bg-container {
-            opacity: 0;
-        }
-
-        html[data-theme="light"] .admin-sidebar,
-        html[data-theme="light"] .pro-topbar {
-            background: #fff !important;
-            border-color: rgba(15, 23, 42, 0.13) !important;
-            box-shadow: 0 8px 26px rgba(15, 23, 42, 0.07);
-        }
-
-        html[data-theme="light"] .admin-sidebar-brand strong,
-        html[data-theme="light"] .admin-side-link,
-        html[data-theme="light"] .admin-sidebar-utility a,
-        html[data-theme="light"] .admin-sidebar-utility button,
-        html[data-theme="light"] .pro-logo,
-        html[data-theme="light"] .admin-profile-pill strong,
-        html[data-theme="light"] .registered-accounts-heading h2,
-        html[data-theme="light"] .overview-settings-card h2,
-        html[data-theme="light"] .dashboard-insight-heading h2,
-        html[data-theme="light"] .ticket-management-toolbar h2,
-        html[data-theme="light"] .user-profile-link,
-        html[data-theme="light"] .recent-registration strong,
-        html[data-theme="light"] .recent-activity-item strong,
-        html[data-theme="light"] .admin-stat-card strong {
-            color: #172033 !important;
-        }
-
-        html[data-theme="light"] .admin-sidebar-label,
-        html[data-theme="light"] .admin-sidebar-brand small,
-        html[data-theme="light"] .admin-indicator,
-        html[data-theme="light"] .admin-profile-pill small,
-        html[data-theme="light"] .admin-page-subtitle,
-        html[data-theme="light"] .registered-accounts-heading p,
-        html[data-theme="light"] .overview-settings-card p,
-        html[data-theme="light"] .user-profile-meta small,
-        html[data-theme="light"] .ticket-management-toolbar p,
-        html[data-theme="light"] .recent-registration small,
-        html[data-theme="light"] .recent-activity-item small,
-        html[data-theme="light"] .admin-stat-card small {
-            color: #526174 !important;
-        }
-
-        html[data-theme="light"] .admin-side-link.active,
-        html[data-theme="light"] .admin-side-link:hover {
-            background: #f1f5f9 !important;
-            color: #9a3412 !important;
-        }
-
-        html[data-theme="light"] .admin-sidebar-utility button.sign-out {
-            color: #dc2626 !important;
-        }
-
-        html[data-theme="light"] .admin-menu-toggle,
-        html[data-theme="light"] .pro-card,
-        html[data-theme="light"] .overview-settings-card,
-        html[data-theme="light"] .account-modal-card,
-        html[data-theme="light"] .admin-stat-card,
-        html[data-theme="light"] .operational-reports-card {
-            background: #fff !important;
-            border-color: rgba(15, 23, 42, 0.14) !important;
-            color: #172033 !important;
-        }
-
-        html[data-theme="light"] .pro-table th {
-            background: #f1f5f9 !important;
-            color: #334155 !important;
-        }
-
-        html[data-theme="light"] .pro-table td,
-        html[data-theme="light"] .pro-table td strong {
-            color: #334155 !important;
-            border-color: rgba(15, 23, 42, 0.1) !important;
-        }
-
-        html[data-theme="light"] .pro-table tbody tr:hover {
-            background: #f8fafc !important;
-        }
-
-        html[data-theme="light"] .users-search input,
-        html[data-theme="light"] .booking-status-form select,
-        html[data-theme="light"] .account-modal-card input,
-        html[data-theme="light"] .account-modal-card select,
-        html[data-theme="light"] .account-modal-card textarea {
-            background: #fff !important;
-            border-color: rgba(15, 23, 42, 0.2) !important;
-            color: #172033 !important;
-        }
-
-        html[data-theme="light"] .ticket-filters input,
-        html[data-theme="light"] .ticket-filters select,
-        html[data-theme="light"] .operational-report-filters input,
-        html[data-theme="light"] .operational-report-filters select {
-            background: #fff;
-            border-color: rgba(15, 23, 42, 0.2);
-            color: #172033;
-        }
-
-        html[data-theme="light"] .account-confirm-message {
-            color: #334155;
-        }
-
-        html[data-theme="light"] .report-summary-grid strong,
-        html[data-theme="light"] .user-table-pagination,
-        html[data-theme="light"] .account-confirm-card h2 {
-            color: #172033 !important;
-        }
-
-        html[data-theme="light"] .user-filter-pill {
-            background: #fff;
-            border-color: rgba(15, 23, 42, 0.18);
-            color: #334155;
-        }
-
-        html[data-theme="light"] .admin-theme-selector {
-            min-width: 92px;
-        }
-
-        @media (max-width: 400px) {
-            .admin-theme-selector {
-                min-width: 76px !important;
-                width: 76px;
-                padding-left: 6px;
-                padding-right: 4px;
-                font-size: 10px;
-            }
-
-            .admin-profile-pill {
-                display: none;
-            }
-        }
+        /* Light theme */
+        html[data-theme="light"] body { background:#f4f6fb !important; color:#172033 !important; }
+        html[data-theme="light"] .live-bg-container { opacity:0; }
+        html[data-theme="light"] .admin-sidebar, html[data-theme="light"] .pro-topbar { background:#fff !important; border-color:rgba(15,23,42,.13) !important; box-shadow:0 8px 26px rgba(15,23,42,.07); }
+        html[data-theme="light"] .admin-sidebar-brand strong, html[data-theme="light"] .admin-side-link, html[data-theme="light"] .admin-sidebar-utility a, html[data-theme="light"] .admin-sidebar-utility button, html[data-theme="light"] .pro-logo, html[data-theme="light"] .admin-profile-pill strong, html[data-theme="light"] .registered-accounts-heading h2, html[data-theme="light"] .overview-settings-card h2, html[data-theme="light"] .dashboard-insight-heading h2, html[data-theme="light"] .ticket-management-toolbar h2, html[data-theme="light"] .user-profile-link, html[data-theme="light"] .recent-registration strong, html[data-theme="light"] .recent-activity-item strong, html[data-theme="light"] .admin-stat-card strong, html[data-theme="light"] .admin-page-title, html[data-theme="light"] .show-occupancy-row strong, html[data-theme="light"] .archive-movie-group > summary { color:#172033 !important; }
+        html[data-theme="light"] .admin-sidebar-label, html[data-theme="light"] .admin-sidebar-brand small, html[data-theme="light"] .admin-indicator, html[data-theme="light"] .admin-profile-pill small, html[data-theme="light"] .admin-page-subtitle, html[data-theme="light"] .registered-accounts-heading p, html[data-theme="light"] .overview-settings-card p, html[data-theme="light"] .ticket-management-toolbar p, html[data-theme="light"] .recent-registration small, html[data-theme="light"] .recent-activity-item small, html[data-theme="light"] .admin-stat-card small, html[data-theme="light"] .show-occupancy-row small { color:#526174 !important; }
+        html[data-theme="light"] .admin-side-link.active, html[data-theme="light"] .admin-side-link:hover { background:#f1f5f9 !important; color:#9a3412 !important; }
+        html[data-theme="light"] .admin-sidebar-utility button.sign-out { color:#dc2626 !important; }
+        html[data-theme="light"] .admin-menu-toggle, html[data-theme="light"] .pro-card, html[data-theme="light"] .overview-settings-card, html[data-theme="light"] .account-modal-card, html[data-theme="light"] .admin-stat-card, html[data-theme="light"] .operational-reports-card, html[data-theme="light"] .archive-movie-group { background:#fff !important; border-color:rgba(15,23,42,.14) !important; color:#172033 !important; }
+        html[data-theme="light"] .pro-card h2, html[data-theme="light"] .pro-card h3 { color:#172033 !important; }
+        html[data-theme="light"] .pro-table th { background:#f1f5f9 !important; color:#334155 !important; }
+        html[data-theme="light"] .pro-table td, html[data-theme="light"] .pro-table td strong { color:#334155 !important; border-color:rgba(15,23,42,.1) !important; }
+        html[data-theme="light"] .pro-table tbody tr:hover { background:#f8fafc !important; }
+        html[data-theme="light"] .users-search input, html[data-theme="light"] .booking-status-form select, html[data-theme="light"] .account-modal-card input, html[data-theme="light"] .account-modal-card select, html[data-theme="light"] .account-modal-card textarea { background:#fff !important; border-color:rgba(15,23,42,.2) !important; color:#172033 !important; }
+        html[data-theme="light"] .ticket-filters input, html[data-theme="light"] .ticket-filters select, html[data-theme="light"] .operational-report-filters input, html[data-theme="light"] .operational-report-filters select { background:#fff; border-color:rgba(15,23,42,.2); color:#172033; }
+        html[data-theme="light"] .account-confirm-message, html[data-theme="light"] .account-profile-details dd { color:#334155; }
+        html[data-theme="light"] .account-profile-summary strong { color:#172033; }
+        html[data-theme="light"] .account-profile-summary { background:#f8fafc; }
+        html[data-theme="light"] .report-summary-grid strong, html[data-theme="light"] .user-table-pagination, html[data-theme="light"] .account-confirm-card h2 { color:#172033 !important; }
+        html[data-theme="light"] .user-filter-pill { background:#fff; border-color:rgba(15,23,42,.18); color:#334155; }
+        html[data-theme="light"] .admin-theme-selector { min-width:92px; }
     </style>
 </head>
 <body>
 
-    <!-- LIVE ANIMATED BACKGROUND GLOW ORBS -->
     <div class="live-bg-container">
         <div class="glow-orb orb-1"></div>
         <div class="glow-orb orb-2"></div>
@@ -2313,49 +1292,32 @@ $reports_list = $conn->query("
     <aside class="admin-sidebar" id="adminSidebar" aria-label="Admin navigation">
         <div class="admin-sidebar-brand">
             <div class="admin-sidebar-brand-icon"><i class="fa-solid fa-film"></i></div>
-            <div>
-                <strong>Admin Console</strong>
-                <small>PLATFORM CONTROL</small>
-            </div>
+            <div><strong>Admin Console</strong><small>PLATFORM CONTROL</small></div>
         </div>
         <div class="admin-sidebar-label">NAVIGATION</div>
         <nav class="admin-side-nav">
-            <a class="admin-side-link <?= $active_tab === 'overviewTab' ? 'active' : '' ?>" href="dashboard.php?tab=overviewTab">
-                <span><i class="fa-solid fa-chart-pie"></i> Dashboard</span>
-            </a>
-            <a class="admin-side-link <?= $active_tab === 'usersTab' ? 'active' : '' ?>" href="dashboard.php?tab=usersTab">
-                <span><i class="fa-solid fa-users"></i> Customer Management</span><span class="admin-side-count"><?= (int)$total_users ?></span>
-            </a>
-            <a class="admin-side-link <?= $active_tab === 'moviesTab' ? 'active' : '' ?>" href="dashboard.php?tab=moviesTab">
-                <span><i class="fa-solid fa-clapperboard"></i> Movies Management</span><span class="admin-side-count"><?= (int)$total_movies ?></span>
-            </a>
-            <a class="admin-side-link <?= $active_tab === 'bookingsTab' ? 'active' : '' ?>" href="dashboard.php?tab=bookingsTab">
-                <span><i class="fa-solid fa-calendar-check"></i> Booking Management</span><span class="admin-side-count"><?= (int)$total_bookings ?></span>
-            </a>
-            <a class="admin-side-link <?= $active_tab === 'ticketsTab' ? 'active' : '' ?>" href="dashboard.php?tab=ticketsTab">
-                <span><i class="fa-solid fa-ticket"></i> Ticket Management</span><span class="admin-side-count"><?= (int)$total_tickets ?></span>
-            </a>
-            <a class="admin-side-link <?= $active_tab === 'reportsTab' ? 'active' : '' ?>" href="dashboard.php?tab=reportsTab">
-                <span><i class="fa-solid fa-chart-column"></i> Reports</span><span class="admin-side-count"><?= (int)$total_reports ?></span>
-            </a>
+            <a class="admin-side-link <?= $active_tab === 'overviewTab' ? 'active' : '' ?>" href="dashboard.php?tab=overviewTab"><span><i class="fa-solid fa-chart-pie"></i> Dashboard</span></a>
+            <a class="admin-side-link <?= $active_tab === 'usersTab' ? 'active' : '' ?>" href="dashboard.php?tab=usersTab"><span><i class="fa-solid fa-users"></i> Users</span><span class="admin-side-count"><?= (int)$total_users ?></span></a>
+            <a class="admin-side-link <?= $active_tab === 'moviesTab' ? 'active' : '' ?>" href="dashboard.php?tab=moviesTab"><span><i class="fa-solid fa-clapperboard"></i> Movies Management</span><span class="admin-side-count"><?= (int)$total_movies ?></span></a>
+            <a class="admin-side-link <?= $active_tab === 'bookingsTab' ? 'active' : '' ?>" href="dashboard.php?tab=bookingsTab"><span><i class="fa-solid fa-calendar-check"></i> Booking Management</span><span class="admin-side-count"><?= (int)$total_bookings ?></span></a>
+            <a class="admin-side-link <?= $active_tab === 'archiveTab' ? 'active' : '' ?>" href="dashboard.php?tab=archiveTab"><span><i class="fa-solid fa-box-archive"></i> Archive Box</span><span class="admin-side-count"><?= (int)$archived_count ?></span></a>
+            <a class="admin-side-link <?= $active_tab === 'ticketsTab' ? 'active' : '' ?>" href="dashboard.php?tab=ticketsTab"><span><i class="fa-solid fa-ticket"></i> Ticket Management</span><span class="admin-side-count"><?= (int)$total_tickets ?></span></a>
+            <a class="admin-side-link <?= $active_tab === 'reportsTab' ? 'active' : '' ?>" href="dashboard.php?tab=reportsTab"><span><i class="fa-solid fa-chart-column"></i> Reports</span><span class="admin-side-count"><?= (int)$total_reports ?></span></a>
         </nav>
         <div class="admin-sidebar-utility">
             <a href="index.php"><span><i class="fa-solid fa-arrow-up-right-from-square"></i> View Theater</span></a>
             <a href="dashboard.php?tab=overviewTab#settings"><span><i class="fa-solid fa-gear"></i> Settings</span></a>
             <form method="POST" action="admin_logout.php">
-                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
+                <input type="hidden" name="csrf_token" value="<?= $h($csrf_token) ?>">
                 <button type="submit" class="sign-out"><span><i class="fa-solid fa-right-from-bracket"></i> Sign Out</span></button>
             </form>
         </div>
     </aside>
     <div class="admin-sidebar-backdrop" id="adminSidebarBackdrop" onclick="closeAdminSidebar()"></div>
 
-    <!-- Console top bar -->
     <header class="pro-topbar">
         <div class="admin-topbar-left">
-            <button type="button" class="admin-menu-toggle" id="adminMenuToggle" aria-label="Open admin navigation" aria-expanded="false" onclick="toggleAdminSidebar()">
-                <i class="fa-solid fa-bars"></i>
-            </button>
+            <button type="button" class="admin-menu-toggle" id="adminMenuToggle" aria-label="Open admin navigation" aria-expanded="false" onclick="toggleAdminSidebar()"><i class="fa-solid fa-bars"></i></button>
             <div class="pro-logo">
                 <div class="pro-logo-icon"><i class="fa-solid fa-crown"></i></div>
                 <span>CINE PREMIERE</span>
@@ -2363,103 +1325,70 @@ $reports_list = $conn->query("
             </div>
         </div>
         <div class="admin-topbar-actions">
-            <label class="sr-only" for="adminThemeSelect">Color theme</label>
-            <select id="adminThemeSelect" class="theme-selector admin-theme-selector" data-theme-select aria-label="Color theme">
+            <label class="sr-only" for="adminThemeSelect">Color theme preference</label>
+            <select id="adminThemeSelect" class="sr-only admin-theme-selector" data-theme-select aria-label="Color theme preference">
                 <option value="system">System</option>
                 <option value="light">Light</option>
                 <option value="dark">Dark</option>
             </select>
+            <button type="button" class="admin-theme-toggle" id="adminThemeToggle" aria-label="Change color theme"><i class="fa-solid fa-moon"></i></button>
             <span class="admin-indicator"><span class="online-dot"></span> SYSTEM ONLINE</span>
             <a class="admin-notification-link" href="dashboard.php?tab=reportsTab" aria-label="<?= (int)$pending_reports ?> pending reports">
                 <i class="fa-regular fa-bell"></i>
                 <?php if ($pending_reports > 0): ?><span><?= min((int)$pending_reports, 99) ?></span><?php endif; ?>
             </a>
             <div class="admin-profile-pill">
-                <span class="admin-profile-avatar"><?= htmlspecialchars(strtoupper(substr($admin_display_name, 0, 1)), ENT_QUOTES, 'UTF-8') ?></span>
-                <span>
-                    <strong><?= htmlspecialchars($admin_display_name, ENT_QUOTES, 'UTF-8') ?></strong>
-                    <small>Administrator</small>
-                </span>
+                <span class="admin-profile-avatar"><?= $h(strtoupper(substr($admin_display_name, 0, 1))) ?></span>
+                <span><strong><?= $h($admin_display_name) ?></strong><small>Administrator</small></span>
             </div>
         </div>
     </header>
 
     <main class="pro-container">
 
-        <!-- Page heading -->
         <div style="display:flex; justify-content:space-between; align-items:flex-end; margin-bottom:28px; flex-wrap:wrap; gap:18px;">
             <div>
-                <div class="admin-section-eyebrow">CONSOLE / <?= htmlspecialchars(strtoupper(str_replace('Tab', '', $active_tab)), ENT_QUOTES, 'UTF-8') ?></div>
-                <h1 class="admin-page-title"><?= htmlspecialchars($admin_page_title, ENT_QUOTES, 'UTF-8') ?></h1>
-                <p class="admin-page-subtitle"><?= htmlspecialchars($admin_page_subtitle, ENT_QUOTES, 'UTF-8') ?></p>
+                <div class="admin-section-eyebrow">CONSOLE / <?= $h(strtoupper(str_replace('Tab', '', $active_tab))) ?></div>
+                <h1 class="admin-page-title"><?= $h($admin_page_title) ?></h1>
+                <p class="admin-page-subtitle"><?= $h($admin_page_subtitle) ?></p>
             </div>
             <div class="admin-page-actions">
                 <span class="system-active-pill"><i class="fa-solid fa-circle-check"></i> System Active</span>
                 <button type="button" class="refresh-button" onclick="window.location.reload()"><i class="fa-solid fa-rotate"></i> Refresh</button>
                 <?php if ($active_tab === 'usersTab'): ?>
-                    <button type="button" class="primary-page-action" onclick="openCreateCustomerModal()"><i class="fa-solid fa-user-plus"></i> Add User</button>
+                    <button type="button" class="primary-page-action" onclick="openCreateCustomerModal()"><i class="fa-solid fa-user-plus"></i> New User</button>
                 <?php elseif (in_array($active_tab, ['overviewTab', 'moviesTab'], true)): ?>
                     <button type="button" class="primary-page-action" onclick="document.getElementById('addMovieModal').style.display='flex'"><i class="fa-solid fa-plus"></i> Add Movie</button>
                 <?php endif; ?>
             </div>
         </div>
 
-        <?php if($msg != "" || isset($_GET['msg'])): ?>
-            <div style="padding: 16px 20px; background: rgba(16,185,129,0.12); border: 1px solid rgba(16,185,129,0.35); color: #34d399; border-radius: 12px; margin-bottom: 30px; display: flex; align-items: center; gap: 12px; font-weight: 500;">
-                <i class="fa-solid fa-circle-check" style="font-size: 20px;"></i>
-                <span><?= htmlspecialchars($msg ?: "Action performed successfully.", ENT_QUOTES, 'UTF-8') ?></span>
-            </div>
+        <?php if ($msg !== ""): ?>
+            <div class="flash-banner success" role="status"><i class="fa-solid fa-circle-check"></i><span><?= $h($msg) ?></span></div>
+        <?php endif; ?>
+        <?php if ($err !== ""): ?>
+            <div class="flash-banner error" role="alert"><i class="fa-solid fa-triangle-exclamation"></i><span><?= $h($err) ?></span></div>
         <?php endif; ?>
 
-        <?php if($err != ""): ?>
-            <div style="padding: 16px 20px; background: rgba(239,68,68,0.12); border: 1px solid rgba(239,68,68,0.35); color: #f87171; border-radius: 12px; margin-bottom: 30px; display: flex; align-items: center; gap: 12px; font-weight: 500;">
-                <i class="fa-solid fa-triangle-exclamation" style="font-size: 20px;"></i>
-                <span><?= htmlspecialchars($err, ENT_QUOTES, 'UTF-8') ?></span>
-            </div>
-        <?php endif; ?>
-
+        <!-- OVERVIEW -->
         <section id="overviewTab" class="tab-pane" style="<?= $active_tab === 'overviewTab' ? '' : 'display:none;' ?>">
-        <!-- KPI Metric Cards -->
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 24px; margin-bottom: 40px;">
-            <div class="pro-card" style="padding: 24px; display: flex; align-items: center; gap: 20px; border-left: 5px solid #10b981;">
-                <div style="width: 58px; height: 58px; border-radius: 16px; background: rgba(16,185,129,0.15); display: flex; align-items: center; justify-content: center; font-size: 24px; color: #34d399;">
-                    <i class="fa-solid fa-wallet"></i>
-                </div>
+        <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:24px; margin-bottom:40px;">
+            <?php
+            $kpis = [
+                ['#10b981', 'rgba(16,185,129,.15)', '#34d399', 'fa-wallet', 'Total Revenue', 'Rs. ' . number_format((float)$total_revenue, 2)],
+                ['#06b6d4', 'rgba(6,182,212,.15)', '#22d3ee', 'fa-ticket', 'Active Bookings', (string)(int)$total_bookings],
+                ['#6366f1', 'rgba(99,102,241,.15)', '#818cf8', 'fa-film', 'Active Movies', (string)$active_movies],
+                ['#f59e0b', 'rgba(245,158,11,.15)', '#fbbf24', 'fa-box-archive', 'Archive Box', (string)(int)$archived_count],
+            ];
+            foreach ($kpis as $kpi): ?>
+            <div class="pro-card" style="padding:24px; display:flex; align-items:center; gap:20px; border-left:5px solid <?= $kpi[0] ?>;">
+                <div style="width:58px; height:58px; border-radius:16px; background:<?= $kpi[1] ?>; display:flex; align-items:center; justify-content:center; font-size:24px; color:<?= $kpi[2] ?>;"><i class="fa-solid <?= $kpi[3] ?>"></i></div>
                 <div>
-                    <small style="color: #94a3b8; text-transform: uppercase; font-size: 11px; font-weight: 700; letter-spacing: 1px;">Total Revenue</small>
-                    <h3 style="font-size: 26px; color: #fff; margin: 6px 0 0 0; font-weight: 700;">Rs. <?= number_format($total_revenue, 2) ?></h3>
+                    <small style="color:#94a3b8; text-transform:uppercase; font-size:11px; font-weight:700; letter-spacing:1px;"><?= $kpi[4] ?></small>
+                    <h3 style="font-size:26px; color:#fff; margin:6px 0 0; font-weight:700;"><?= $h($kpi[5]) ?></h3>
                 </div>
             </div>
-
-            <div class="pro-card" style="padding: 24px; display: flex; align-items: center; gap: 20px; border-left: 5px solid #06b6d4;">
-                <div style="width: 58px; height: 58px; border-radius: 16px; background: rgba(6,182,212,0.15); display: flex; align-items: center; justify-content: center; font-size: 24px; color: #22d3ee;">
-                    <i class="fa-solid fa-ticket"></i>
-                </div>
-                <div>
-                    <small style="color: #94a3b8; text-transform: uppercase; font-size: 11px; font-weight: 700; letter-spacing: 1px;">Total Bookings</small>
-                    <h3 style="font-size: 26px; color: #fff; margin: 6px 0 0 0; font-weight: 700;"><?= $total_bookings ?></h3>
-                </div>
-            </div>
-
-            <div class="pro-card" style="padding: 24px; display: flex; align-items: center; gap: 20px; border-left: 5px solid #6366f1;">
-                <div style="width: 58px; height: 58px; border-radius: 16px; background: rgba(99,102,241,0.15); display: flex; align-items: center; justify-content: center; font-size: 24px; color: #818cf8;">
-                    <i class="fa-solid fa-film"></i>
-                </div>
-                <div>
-                    <small style="color: #94a3b8; text-transform: uppercase; font-size: 11px; font-weight: 700; letter-spacing: 1px;">Total Movies</small>
-                    <h3 style="font-size: 26px; color: #fff; margin: 6px 0 0 0; font-weight: 700;"><?= (int)$total_movies ?></h3>
-                </div>
-            </div>
-
-            <div class="pro-card" style="padding: 24px; display: flex; align-items: center; gap: 20px; border-left: 5px solid #f59e0b;">
-                <div style="width: 58px; height: 58px; border-radius: 16px; background: rgba(245,158,11,0.15); display: flex; align-items: center; justify-content: center; font-size: 24px; color: #fbbf24;">
-                    <i class="fa-solid fa-users"></i>
-                </div>
-                <div>
-                    <small style="color: #94a3b8; text-transform: uppercase; font-size: 11px; font-weight: 700; letter-spacing: 1px;">Registered Customers</small>
-                    <h3 style="font-size: 26px; color: #fff; margin: 6px 0 0 0; font-weight: 700;"><?= $total_users ?></h3>
-                </div>
-            </div>
+            <?php endforeach; ?>
         </div>
 
         <div class="admin-stat-grid">
@@ -2467,6 +1396,8 @@ $reports_list = $conn->query("
             <div class="admin-stat-card"><span class="admin-stat-icon suspended"><i class="fa-solid fa-user-slash"></i></span><div><small>Suspended Customers</small><strong><?= $suspended_customers ?></strong></div></div>
             <div class="admin-stat-card"><span class="admin-stat-icon deleted"><i class="fa-solid fa-user-minus"></i></span><div><small>Deleted Accounts</small><strong><?= $deleted_customers ?></strong></div></div>
             <div class="admin-stat-card"><span class="admin-stat-icon tickets"><i class="fa-solid fa-ticket"></i></span><div><small>Tickets Sold</small><strong><?= $total_tickets ?></strong></div></div>
+            <div class="admin-stat-card"><span class="admin-stat-icon"><i class="fa-regular fa-calendar-plus"></i></span><div><small>Upcoming Pre-orders</small><strong><?= $preorder_count ?></strong></div></div>
+            <div class="admin-stat-card"><span class="admin-stat-icon deleted"><i class="fa-solid fa-box-archive"></i></span><div><small>Archived Tickets</small><strong><?= $archived_count ?></strong></div></div>
         </div>
 
         <?php
@@ -2485,12 +1416,30 @@ $reports_list = $conn->query("
                 <div class="activity-chart" id="activityChart" role="img" aria-label="Bookings and tickets over the last seven days">
                     <?php foreach ($chart_values as $chart_value): ?>
                         <?php $chart_height = max(4, (int)round(($chart_value['bookings'] / $chart_max) * 100)); ?>
-                        <div class="activity-chart-column" data-bookings="<?= (int)$chart_value['bookings'] ?>" data-tickets="<?= (int)$chart_value['tickets'] ?>" title="<?= htmlspecialchars($chart_value['label'] . ': ' . $chart_value['bookings'] . ' bookings, ' . $chart_value['tickets'] . ' tickets', ENT_QUOTES, 'UTF-8') ?>">
+                        <div class="activity-chart-column" data-bookings="<?= (int)$chart_value['bookings'] ?>" data-tickets="<?= (int)$chart_value['tickets'] ?>" title="<?= $h($chart_value['label'] . ': ' . $chart_value['bookings'] . ' bookings, ' . $chart_value['tickets'] . ' tickets') ?>">
                             <span class="activity-chart-value"><?= (int)$chart_value['bookings'] ?></span>
                             <div class="activity-chart-track"><span class="activity-chart-bar" style="height:<?= $chart_height ?>%;"></span></div>
-                            <small><?= htmlspecialchars($chart_value['label'], ENT_QUOTES, 'UTF-8') ?></small>
+                            <small><?= $h($chart_value['label']) ?></small>
                         </div>
                     <?php endforeach; ?>
+                </div>
+            </section>
+
+            <section class="pro-card dashboard-insight-card">
+                <div class="dashboard-insight-heading"><div><span class="admin-section-eyebrow"><?= $h(date('D, M d')) ?></span><h2>Today's Shows</h2></div><a href="dashboard.php?tab=bookingsTab">View bookings</a></div>
+                <div class="show-occupancy-list">
+                    <?php if ($todays_shows): ?>
+                        <?php foreach ($todays_shows as $show):
+                            $occupancy = min(100, (int)round(((int)$show['tickets'] / max(1, $theater_capacity)) * 100)); ?>
+                            <div class="show-occupancy-row">
+                                <strong><?= $h($show['title']) ?> · <?= $h($show['show_time'] ?: 'Time not set') ?></strong>
+                                <small><?= (int)$show['tickets'] ?> of <?= (int)$theater_capacity ?> seats booked (<?= $occupancy ?>%)</small>
+                                <div class="occupancy-track"><span style="width:<?= $occupancy ?>%;"></span></div>
+                            </div>
+                        <?php endforeach; ?>
+                    <?php else: ?>
+                        <p class="empty-activity">No tickets booked for today's shows yet.</p>
+                    <?php endif; ?>
                 </div>
             </section>
 
@@ -2505,11 +1454,11 @@ $reports_list = $conn->query("
                         ?>
                             <a class="recent-registration" href="admin_customer.php?id=<?= (int)$registration['id'] ?>">
                                 <?php if ($registration_has_avatar): ?>
-                                    <img src="<?= htmlspecialchars('uploads/' . rawurlencode($registration_avatar), ENT_QUOTES, 'UTF-8') ?>" alt="">
+                                    <img src="<?= $h('uploads/' . rawurlencode($registration_avatar)) ?>" alt="">
                                 <?php else: ?>
-                                    <span class="recent-registration-avatar"><?= htmlspecialchars(strtoupper(substr((string)$registration['name'], 0, 1)), ENT_QUOTES, 'UTF-8') ?></span>
+                                    <span class="recent-registration-avatar"><?= $h(strtoupper(substr((string)$registration['name'], 0, 1))) ?></span>
                                 <?php endif; ?>
-                                <span><strong><?= htmlspecialchars($registration['name'], ENT_QUOTES, 'UTF-8') ?></strong><small>@<?= htmlspecialchars((string)$registration['username'], ENT_QUOTES, 'UTF-8') ?> · <?= htmlspecialchars(date('M d, Y', strtotime($registration['created_at'])), ENT_QUOTES, 'UTF-8') ?></small></span>
+                                <span><strong><?= $h($registration['name']) ?></strong><small>@<?= $h($registration['username']) ?> · <?= $h(date('M d, Y', strtotime($registration['created_at']))) ?></small></span>
                             </a>
                         <?php endwhile; ?>
                     <?php else: ?>
@@ -2525,7 +1474,7 @@ $reports_list = $conn->query("
                         <?php foreach ($recent_activities as $activity): ?>
                             <div class="recent-activity-item">
                                 <span class="recent-activity-dot"></span>
-                                <div><strong><?= htmlspecialchars($activity['activity_label'] ?? ucwords(str_replace('_', ' ', $activity['action'])), ENT_QUOTES, 'UTF-8') ?><?= !empty($activity['target_name']) ? ' · ' . htmlspecialchars($activity['target_name'], ENT_QUOTES, 'UTF-8') : '' ?></strong><small><?= htmlspecialchars($activity['actor'], ENT_QUOTES, 'UTF-8') ?><?= !empty($activity['activity_detail']) ? ' · ' . htmlspecialchars($activity['activity_detail'], ENT_QUOTES, 'UTF-8') : '' ?> · <?= htmlspecialchars(date('M d, H:i', strtotime($activity['created_at'])), ENT_QUOTES, 'UTF-8') ?></small></div>
+                                <div><strong><?= $h($activity['activity_label'] ?? ucwords(str_replace('_', ' ', $activity['action']))) ?><?= !empty($activity['target_name']) ? ' · ' . $h($activity['target_name']) : '' ?></strong><small><?= $h($activity['actor']) ?><?= !empty($activity['activity_detail']) ? ' · ' . $h($activity['activity_detail']) : '' ?> · <?= $h(date('M d, H:i', strtotime($activity['created_at']))) ?></small></div>
                             </div>
                         <?php endforeach; ?>
                     <?php else: ?>
@@ -2545,180 +1494,208 @@ $reports_list = $conn->query("
         </div>
         </section>
 
-        <!-- TAB 1: MOVIES CATALOG -->
-        <div id="moviesTab" class="tab-pane pro-card" style="padding: 24px;<?= $active_tab === 'moviesTab' ? '' : ' display:none;' ?>">
+        <!-- MOVIES -->
+        <div id="moviesTab" class="tab-pane pro-card" style="padding:24px;<?= $active_tab === 'moviesTab' ? '' : ' display:none;' ?>">
+            <div class="movie-preorder-toolbar">
+                <div>
+                    <span class="admin-section-eyebrow">CALENDAR PREORDER</span>
+                    <p>Select a screening date to update the booking link for every movie.</p>
+                </div>
+                <label for="preorderDate">Preorder date
+                    <input type="date" id="preorderDate" value="<?= $h($today_date) ?>" min="<?= $h($today_date) ?>">
+                </label>
+            </div>
             <div class="table-responsive">
                 <table class="pro-table">
                     <thead>
-                        <tr>
-                            <th>Poster</th>
-                            <th>Title & Details</th>
-                            <th>Genre</th>
-                            <th>Duration</th>
-                            <th>Price</th>
-                            <th>Status</th>
-                            <th style="text-align: right;">Actions</th>
-                        </tr>
+                        <tr><th>Poster</th><th>Title & Details</th><th>Genre</th><th>Duration</th><th>Price</th><th>Status</th><th>Preorder</th><th style="text-align:right;">Actions</th></tr>
                     </thead>
                     <tbody>
-                        <?php if($movies && $movies->num_rows > 0): ?>
-                            <?php while($m = $movies->fetch_assoc()):
+                        <?php if ($movies && $movies->num_rows > 0): ?>
+                            <?php while ($m = $movies->fetch_assoc()):
                                 $poster = !empty($m['poster_image']) ? $m['poster_image'] : 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=200';
                             ?>
                                 <tr>
-                                    <td style="width: 80px;">
-                                        <img src="<?= htmlspecialchars($poster) ?>" alt="Poster" style="width: 50px; height: 70px; object-fit: cover; border-radius: 8px; border: 1px solid var(--pro-border);">
-                                    </td>
+                                    <td style="width:80px;"><img src="<?= $h($poster) ?>" alt="Poster" style="width:50px; height:70px; object-fit:cover; border-radius:8px; border:1px solid var(--pro-border);"></td>
                                     <td>
-                                        <strong style="color: #fff; font-size: 15px; display: block; font-family: 'Outfit', sans-serif;"><?= htmlspecialchars($m['title']) ?></strong>
-                                        <small style="color: #fbbf24; font-weight: 600;"><i class="fa-solid fa-star"></i> <?= $m['rating'] ?: 4.5 ?> / 10</small>
+                                        <strong style="color:#fff; font-size:15px; display:block; font-family:'Outfit',sans-serif;"><?= $h($m['title']) ?></strong>
+                                        <small style="color:#fbbf24; font-weight:600;"><i class="fa-solid fa-star"></i> <?= $h($m['rating'] ?: 4.5) ?> / 10</small>
                                     </td>
-                                    <td><span style="background: rgba(99,102,241,0.15); color: #818cf8; padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 600;"><?= htmlspecialchars($m['genre']) ?></span></td>
-                                    <td><span style="font-weight: 500;"><?= $m['duration'] ?> Mins</span></td>
-                                    <td><strong style="color: #34d399; font-size: 15px;">Rs. <?= number_format($m['price'], 2) ?></strong></td>
+                                    <td><span style="background:rgba(99,102,241,.15); color:#818cf8; padding:4px 10px; border-radius:6px; font-size:12px; font-weight:600;"><?= $h($m['genre']) ?></span></td>
+                                    <td><span style="font-weight:500;"><?= (int)$m['duration'] ?> Mins</span></td>
+                                    <td><strong style="color:#34d399; font-size:15px;">Rs. <?= number_format((float)$m['price'], 2) ?></strong></td>
+                                    <td><span class="badge-status <?= ($m['status'] == 'coming_soon') ? 'coming_soon' : '' ?>"><?= ($m['status'] == 'coming_soon') ? 'Coming Soon' : 'Now Showing' ?></span></td>
                                     <td>
-                                        <span class="badge-status <?= ($m['status'] == 'coming_soon') ? 'coming_soon' : '' ?>">
-                                            <?= ($m['status'] == 'coming_soon') ? 'Coming Soon' : 'Now Showing' ?>
-                                        </span>
+                                        <a class="movie-preorder-link" data-movie-id="<?= (int)$m['id'] ?>" href="book.php?movie_id=<?= (int)$m['id'] ?>&amp;mode=preorder&amp;date=<?= $h($today_date) ?>"><i class="fa-solid fa-ticket"></i> Book</a>
+                                        <?php if (!empty($m['preorder_start_date'])): ?><small class="ticket-user-email">Starts <?= $h(date('M d, Y', strtotime($m['preorder_start_date']))) ?></small><?php endif; ?>
                                     </td>
-                                    <td style="text-align: right;">
-                                        <button onclick='openEditModal(<?= json_encode($m) ?>)' class="btn btn-outline btn-sm" title="Edit Movie" style="border-radius: 8px; padding: 6px 12px;">
-                                            <i class="fa-solid fa-pen-to-square"></i>
-                                        </button>
+                                    <td style="text-align:right;">
+                                        <button onclick='openEditModal(<?= json_encode($m, JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_TAG | JSON_HEX_AMP) ?>)' class="btn btn-outline btn-sm" title="Edit Movie" style="border-radius:8px; padding:6px 12px;"><i class="fa-solid fa-pen-to-square"></i></button>
                                         <form method="POST" style="display:inline;" onsubmit="return confirm('Are you sure you want to delete this movie?');">
-                                            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
+                                            <input type="hidden" name="csrf_token" value="<?= $h($csrf_token) ?>">
                                             <input type="hidden" name="movie_id" value="<?= (int)$m['id'] ?>">
-                                            <button type="submit" name="delete_movie" class="btn btn-danger btn-sm" title="Delete Movie" style="border-radius: 8px; padding: 6px 12px;">
-                                                <i class="fa-solid fa-trash-can"></i>
-                                            </button>
+                                            <button type="submit" name="delete_movie" class="btn btn-danger btn-sm" title="Delete Movie" style="border-radius:8px; padding:6px 12px;"><i class="fa-solid fa-trash-can"></i></button>
                                         </form>
                                     </td>
                                 </tr>
                             <?php endwhile; ?>
                         <?php else: ?>
-                            <tr><td colspan="7" style="text-align: center; color: #94a3b8; padding: 50px;">No movies found.</td></tr>
+                            <tr><td colspan="8" style="text-align:center; color:#94a3b8; padding:50px;">No movies found.</td></tr>
                         <?php endif; ?>
                     </tbody>
                 </table>
             </div>
         </div>
 
-        <!-- TAB 2: CUSTOMER BOOKINGS & VERIFICATION -->
-        <div id="bookingsTab" class="tab-pane pro-card" style="padding: 30px;<?= $active_tab === 'bookingsTab' ? '' : ' display:none;' ?>">
-            <div style="margin-bottom: 28px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 20px;">
-                <div style="position: relative; max-width: 400px; width: 100%;">
-                    <i class="fa-solid fa-magnifying-glass" style="position: absolute; left: 16px; top: 50%; transform: translateY(-50%); color: #64748b; font-size: 14px;"></i>
-                    <input type="text" id="bookingSearch" placeholder="Search customer, movie, txn ref..." onkeyup="filterBookingsTable()" style="width: 100%; background: rgba(5, 7, 11, 0.6); border: 1px solid rgba(255,255,255,0.08); padding: 14px 16px 14px 46px; border-radius: 14px; color: #fff; font-size: 14px; outline: none;">
+        <!-- BOOKINGS -->
+        <div id="bookingsTab" class="tab-pane pro-card" style="padding:30px;<?= $active_tab === 'bookingsTab' ? '' : ' display:none;' ?>">
+            <div style="margin-bottom:28px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:20px;">
+                <div style="position:relative; max-width:400px; width:100%;">
+                    <i class="fa-solid fa-magnifying-glass" style="position:absolute; left:16px; top:50%; transform:translateY(-50%); color:#64748b; font-size:14px;"></i>
+                    <input type="text" id="bookingSearch" placeholder="Search customer, movie, or seat..." oninput="filterBookingsTable()" style="width:100%; background:rgba(5,7,11,.6); border:1px solid rgba(255,255,255,.08); padding:14px 16px 14px 46px; border-radius:14px; color:#fff; font-size:14px; outline:none; box-sizing:border-box;">
                 </div>
-                <div style="display: flex; align-items: center; gap: 10px; background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.2); padding: 8px 16px; border-radius: 12px;">
-                    <i class="fa-solid fa-shield-halved" style="color: #34d399; font-size: 14px;"></i>
-                    <span style="color: #34d399; font-size: 13px; font-weight: 600;">Transaction Verification Secure</span>
+                <div style="display:flex; align-items:center; gap:10px; background:rgba(16,185,129,.08); border:1px solid rgba(16,185,129,.2); padding:8px 16px; border-radius:12px;">
+                    <i class="fa-solid fa-shield-halved" style="color:#34d399; font-size:14px;"></i>
+                    <span style="color:#34d399; font-size:13px; font-weight:600;">Transaction Verification Secure</span>
                 </div>
             </div>
 
-            <div class="table-responsive" style="overflow-x: auto;">
+            <div class="table-responsive">
                 <table class="pro-table" id="bookingsTable">
                     <thead>
-                        <tr style="color: #64748b; font-size: 11px; text-transform: uppercase; letter-spacing: 1px;">
-                            <th>Ticket Code</th>
-                            <th>Customer</th>
-                            <th>Movie</th>
-                            <th>Seats</th>
-                            <th>Amount</th>
-                            <th>Txn Ref</th>
-                            <th>Booking / Payment</th>
-                            <th style="text-align: center;">Receipt</th>
-                            <th style="text-align: right;">Date</th>
+                        <tr>
+                            <th>Ticket Code</th><th>Customer</th><th>Movie</th><th>Show Date</th><th>Seats</th><th>Amount</th><th>Txn Ref</th><th>Booking / Payment</th><th style="text-align:center;">Receipt</th><th style="text-align:right;">Booked</th>
                         </tr>
                     </thead>
                     <tbody>
-                        <?php if($bookings && $bookings->num_rows > 0): ?>
-                            <?php while($b = $bookings->fetch_assoc()):
+                        <?php if ($bookings && $bookings->num_rows > 0): ?>
+                            <?php while ($b = $bookings->fetch_assoc()):
                                 $ticket_code = $b['ticket_code'] ?: ('CW-' . str_pad($b['id'], 6, '0', STR_PAD_LEFT));
-                                $receipt_image = !empty($b['payment_screenshot']) ? $b['payment_screenshot'] : (strpos($b['transaction_id'], 'uploads/') !== false ? $b['transaction_id'] : '');
+                                $receipt_image = !empty($b['payment_screenshot']) ? $b['payment_screenshot'] : (strpos((string)$b['transaction_id'], 'uploads/') !== false ? $b['transaction_id'] : '');
                                 $booking_cancelled = theaterBookingIsCancelled($b);
-                                $payment_status = strtolower(trim((string)($b['payment_status'] ?? 'pending')));
-                                $payment_status = in_array($payment_status, ['refund', 'refunded'], true) ? 'Refunded' : ucfirst($payment_status);
-                                $status_color = $booking_cancelled || $payment_status === 'Refunded'
-                                    ? '#ef4444'
-                                    : (in_array($payment_status, ['Success', 'Verified'], true) ? '#34d399' : '#f59e0b');
-                                $status_bg = $booking_cancelled || $payment_status === 'Refunded'
-                                    ? 'rgba(239, 68, 68, 0.12)'
-                                    : (in_array($payment_status, ['Success', 'Verified'], true) ? 'rgba(16, 185, 129, 0.1)' : 'rgba(245, 158, 11, 0.1)');
+                                $row_payment_status = strtolower(trim((string)($b['payment_status'] ?? 'pending')));
+                                $row_payment_status = in_array($row_payment_status, ['refund', 'refunded'], true) ? 'Refunded' : ucfirst($row_payment_status);
+                                $status_color = $booking_cancelled || $row_payment_status === 'Refunded' ? '#ef4444' : (in_array($row_payment_status, ['Success', 'Verified'], true) ? '#34d399' : '#f59e0b');
+                                $status_bg = $booking_cancelled || $row_payment_status === 'Refunded' ? 'rgba(239,68,68,.12)' : (in_array($row_payment_status, ['Success', 'Verified'], true) ? 'rgba(16,185,129,.1)' : 'rgba(245,158,11,.1)');
+                                $row_show_date = $b['show_date'] ?: substr((string)$b['booking_date'], 0, 10);
+                                $is_preorder = $row_show_date > $today_date;
                             ?>
                                 <tr>
+                                    <td><a href="ticket.php?id=<?= (int)$b['id'] ?>" target="_blank" rel="noopener" style="color:#a5b4fc; font-weight:700; text-decoration:none;"><i class="fa-solid fa-ticket" style="font-size:12px; color:#818cf8;"></i> <?= $h($ticket_code) ?></a></td>
+                                    <td><strong style="color:#fff; display:block;"><?= $h($b['user_name']) ?></strong><span style="color:#64748b; font-size:12px;"><?= $h($b['user_email']) ?></span></td>
+                                    <td><span style="font-weight:600; color:#e2e8f0;"><?= $h($b['movie_title']) ?></span></td>
                                     <td>
-                                        <a href="ticket.php?id=<?= $b['id'] ?>" target="_blank" style="color: #a5b4fc; font-weight: 700; text-decoration: none;">
-                                            <i class="fa-solid fa-ticket" style="font-size: 12px; color: #818cf8;"></i> <?= htmlspecialchars($ticket_code) ?>
-                                        </a>
+                                        <span class="show-date-chip"><i class="fa-regular fa-calendar"></i> <?= $h(date('M d, Y', strtotime($row_show_date))) ?></span>
+                                        <small style="display:block; margin-top:5px; color:#94a3b8; font-size:11px;"><?= $h($b['show_time'] ?? '') ?></small>
+                                        <?php if ($is_preorder): ?><span class="booking-status-badge preorder" style="margin-top:5px;">Pre-order</span><?php endif; ?>
                                     </td>
+                                    <td><span style="color:#38bdf8; background:rgba(56,189,248,.1); padding:5px 10px; border-radius:8px; font-size:12px; font-weight:700;"><?= $h($b['seat_number']) ?></span></td>
+                                    <td><strong style="color:#34d399;">Rs. <?= number_format((float)($b['total_amount'] ?? 350), 2) ?></strong></td>
+                                    <td><span style="background:rgba(5,7,11,.5); padding:6px 10px; border-radius:8px; color:#94a3b8; font-size:11px;"><?= $h($b['transaction_id'] ?? 'N/A') ?></span></td>
                                     <td>
-                                        <strong style="color: #ffffff; display: block;"><?= htmlspecialchars($b['user_name']) ?></strong>
-                                        <span style="color: #64748b; font-size: 12px;"><?= htmlspecialchars($b['user_email']) ?></span>
-                                    </td>
-                                    <td><span style="font-weight: 600; color: #e2e8f0;"><?= htmlspecialchars($b['movie_title']) ?></span></td>
-                                    <td>
-                                        <span style="color: #38bdf8; background: rgba(56,189,248,0.1); padding: 5px 10px; border-radius: 8px; font-size: 12px; font-weight: 700;">
-                                            <?= htmlspecialchars($b['seat_number']) ?>
-                                        </span>
-                                    </td>
-                                    <td><strong style="color: #34d399;">Rs. <?= number_format($b['total_amount'] ?? 350, 2) ?></strong></td>
-                                    <td>
-                                        <span style="background: rgba(5,7,11,0.5); padding: 6px 10px; border-radius: 8px; color: #94a3b8; font-size: 11px;">
-                                            <?= htmlspecialchars($b['transaction_id'] ?? 'N/A') ?>
-                                        </span>
-                                    </td>
-                                    <td>
-                                        <span class="booking-status-badge <?= $booking_cancelled ? 'cancelled' : 'active' ?>">
-                                            <?= $booking_cancelled ? 'Cancelled' : 'Active' ?>
-                                        </span>
-                                        <span class="booking-status-badge <?= $payment_status === 'Refunded' ? 'cancelled' : 'payment' ?>" style="margin-top:5px;">
-                                            <?= htmlspecialchars($payment_status, ENT_QUOTES, 'UTF-8') ?>
-                                        </span>
-                                        <form method="POST" class="booking-status-form">
-                                            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
-                                            <input type="hidden" name="booking_id" value="<?= $b['id'] ?>">
-                                            <select name="booking_status" aria-label="Booking status" onchange="this.form.submit();">
+                                        <span class="booking-status-badge <?= $booking_cancelled ? 'cancelled' : 'active' ?>"><?= $booking_cancelled ? 'Cancelled' : 'Active' ?></span>
+                                        <span class="booking-status-badge <?= $row_payment_status === 'Refunded' ? 'cancelled' : 'payment' ?>" style="margin-top:5px;"><?= $h($row_payment_status) ?></span>
+                                        <form method="POST" class="booking-status-form" data-cancel-confirm="1">
+                                            <input type="hidden" name="csrf_token" value="<?= $h($csrf_token) ?>">
+                                            <input type="hidden" name="booking_id" value="<?= (int)$b['id'] ?>">
+                                            <select name="booking_status" aria-label="Booking status" onchange="submitBookingStatus(this.form, this);">
                                                 <option value="active" <?= !$booking_cancelled ? 'selected' : '' ?>>Active</option>
-                                                <option value="cancelled" <?= $booking_cancelled ? 'selected' : '' ?>>Cancelled</option>
+                                                <option value="cancelled" <?= $booking_cancelled ? 'selected' : '' ?>>Cancel &amp; archive</option>
                                             </select>
-                                            <select name="payment_status" aria-label="Payment status" onchange="this.form.submit();" style="--status-color:<?= $status_color ?>; --status-background:<?= $status_bg ?>;">
-                                                <option value="Success" <?= $payment_status === 'Success' ? 'selected' : '' ?>>Success</option>
-                                                <option value="Verified" <?= $payment_status === 'Verified' ? 'selected' : '' ?>>Verified</option>
-                                                <option value="Pending" <?= $payment_status === 'Pending' ? 'selected' : '' ?>>Pending</option>
-                                                <option value="Refunded" <?= $payment_status === 'Refunded' ? 'selected' : '' ?>>Refunded</option>
+                                            <select name="payment_status" aria-label="Payment status" onchange="submitBookingStatus(this.form, this);" style="--status-color:<?= $status_color ?>; --status-background:<?= $status_bg ?>;">
+                                                <?php foreach (['Success', 'Verified', 'Pending', 'Refunded'] as $payment_option): ?>
+                                                    <option value="<?= $payment_option ?>" <?= $row_payment_status === $payment_option ? 'selected' : '' ?>><?= $payment_option ?></option>
+                                                <?php endforeach; ?>
                                             </select>
                                             <input type="hidden" name="update_payment_status" value="1">
                                         </form>
                                     </td>
-                                    <td style="text-align: center;">
-                                        <?php if(!empty($receipt_image)): ?>
-                                            <button type="button" onclick="openScreenshotModal('<?= htmlspecialchars($receipt_image, ENT_QUOTES) ?>')" style="padding: 6px 12px; font-size: 12px; background: rgba(99,102,241,0.15); color: #818cf8; border: 1px solid rgba(99,102,241,0.3); border-radius: 8px; font-weight: 600; cursor: pointer;">
-                                                <i class="fa-solid fa-image"></i> View SS
-                                            </button>
+                                    <td style="text-align:center;">
+                                        <?php if (!empty($receipt_image)): ?>
+                                            <button type="button" onclick="openScreenshotModal(this.dataset.src)" data-src="<?= $h($receipt_image) ?>" style="padding:6px 12px; font-size:12px; background:rgba(99,102,241,.15); color:#818cf8; border:1px solid rgba(99,102,241,.3); border-radius:8px; font-weight:600; cursor:pointer;"><i class="fa-solid fa-image"></i> View SS</button>
                                         <?php else: ?>
-                                            <span style="color: #475569; font-size: 12px; font-style: italic;">No SS</span>
+                                            <span style="color:#475569; font-size:12px; font-style:italic;">No SS</span>
                                         <?php endif; ?>
                                     </td>
-                                    <td style="text-align: right; color: #64748b; font-size: 12px;">
-                                        <?= date('M d, H:i', strtotime($b['booking_date'])) ?>
-                                    </td>
+                                    <td style="text-align:right; color:#64748b; font-size:12px;"><?= $h(date('M d, H:i', strtotime($b['booking_date']))) ?></td>
                                 </tr>
                             <?php endwhile; ?>
                         <?php else: ?>
-                            <tr><td colspan="9" style="text-align: center; color: #64748b; padding: 60px;">No customer bookings recorded yet.</td></tr>
+                            <tr><td colspan="10" style="text-align:center; color:#64748b; padding:60px;">No active bookings. Cancelled tickets are in the Archive Box.</td></tr>
                         <?php endif; ?>
                     </tbody>
                 </table>
             </div>
         </div>
 
+        <!-- ARCHIVE BOX -->
+        <div id="archiveTab" class="tab-pane pro-card" style="padding:24px;<?= $active_tab === 'archiveTab' ? '' : ' display:none;' ?>">
+            <div class="archive-toolbar">
+                <div class="users-search">
+                    <i class="fa-solid fa-magnifying-glass"></i>
+                    <input type="search" id="archiveSearch" placeholder="Search movie, customer, or ticket code" aria-label="Search archived tickets">
+                </div>
+                <span class="archive-count"><i class="fa-solid fa-box-archive"></i> <?= (int)$archived_count ?> archived tickets · <?= count($archive_by_movie) ?> movies</span>
+            </div>
+            <?php if ($archive_by_movie): ?>
+                <?php foreach ($archive_by_movie as $archive_movie => $archive_rows): ?>
+                    <details class="archive-movie-group" <?= count($archive_by_movie) === 1 ? 'open' : '' ?> data-archive-group>
+                        <summary>
+                            <span class="archive-movie-title"><i class="fa-solid fa-clapperboard" style="color:#818cf8;"></i> <?= $h($archive_movie) ?> <span class="archive-count"><?= count($archive_rows) ?></span></span>
+                            <i class="fa-solid fa-chevron-down"></i>
+                        </summary>
+                        <div class="archive-table-wrap table-responsive">
+                            <table class="pro-table" style="min-width:1100px;">
+                                <thead><tr><th>Ticket</th><th>Customer</th><th>Movie</th><th>Seats</th><th>Show</th><th>Seat status</th><th>Archived</th><th>Actions</th></tr></thead>
+                                <tbody>
+                                <?php foreach ($archive_rows as $arch):
+                                    $arch_code = $arch['ticket_code'] ?: ('CW-' . str_pad((string)$arch['id'], 6, '0', STR_PAD_LEFT));
+                                    $arch_show_date = $arch['show_date'] ?: substr((string)$arch['booking_date'], 0, 10);
+                                    $arch_search = strtolower($archive_movie . ' ' . $arch_code . ' ' . $arch['user_name'] . ' ' . $arch['user_email']);
+                                ?>
+                                    <tr data-archive-search="<?= $h($arch_search) ?>">
+                                        <td><strong><?= $h($arch_code) ?></strong></td>
+                                        <td><?= $h($arch['user_name']) ?><small class="ticket-user-email"><?= $h($arch['user_email']) ?></small></td>
+                                        <td><?= $h($archive_movie) ?></td>
+                                        <td><span style="color:#38bdf8; font-weight:700;"><?= $h($arch['seat_number']) ?></span></td>
+                                        <td><span class="show-date-chip"><?= $h(date('M d, Y', strtotime($arch_show_date))) ?></span><small class="ticket-user-email"><?= $h($arch['show_time'] ?? '') ?></small></td>
+                                        <td><span class="account-badge active">Released</span></td>
+                                        <td style="white-space:nowrap; color:#94a3b8;"><?= $h(date('M d, Y H:i', strtotime((string)$arch['archived_at']))) ?></td>
+                                        <td>
+                                            <div class="archive-actions">
+                                                <?php if (strtolower((string)$arch['status']) !== 'expired'): ?>
+                                                    <form method="POST" onsubmit="return confirm('Restore this ticket? Its seats will be reserved again if they are still free.');">
+                                                        <input type="hidden" name="csrf_token" value="<?= $h($csrf_token) ?>">
+                                                        <input type="hidden" name="booking_id" value="<?= (int)$arch['id'] ?>">
+                                                        <button type="submit" name="restore_booking" class="archive-restore-btn"><i class="fa-solid fa-rotate-left"></i> Restore</button>
+                                                    </form>
+                                                <?php else: ?>
+                                                    <span class="muted-cell">Expired screening</span>
+                                                <?php endif; ?>
+                                                <form method="POST" onsubmit="return confirm('Delete this archived ticket permanently? This cannot be undone.');">
+                                                    <input type="hidden" name="csrf_token" value="<?= $h($csrf_token) ?>">
+                                                    <input type="hidden" name="booking_id" value="<?= (int)$arch['id'] ?>">
+                                                    <button type="submit" name="purge_booking" class="archive-purge-btn"><i class="fa-solid fa-trash-can"></i> Delete</button>
+                                                </form>
+                                            </div>
+                                        </td>
+                                    </tr>
+                                <?php endforeach; ?>
+                                </tbody>
+                            </table>
+                        </div>
+                    </details>
+                <?php endforeach; ?>
+                <p id="noArchiveMatches" class="table-empty" style="display:none;">No archived tickets match your search.</p>
+            <?php else: ?>
+                <div class="archive-empty"><i class="fa-solid fa-box-open"></i>The archive box is empty. Cancelled and refunded tickets will appear here, grouped by movie.</div>
+            <?php endif; ?>
+        </div>
+
+        <!-- TICKETS -->
         <div id="ticketsTab" class="tab-pane pro-card" style="padding:24px;<?= $active_tab === 'ticketsTab' ? '' : ' display:none;' ?>">
             <div class="ticket-management-toolbar">
-                <div>
-                    <h2>Ticket Records</h2>
-                    <p>Search issued tickets and review active, cancelled, and refunded records.</p>
-                </div>
+                <div><h2>Ticket Records</h2><p>Search issued tickets and review active, cancelled, and refunded records.</p></div>
                 <div class="ticket-filters">
                     <input type="search" id="ticketSearch" placeholder="Search customer, ticket, or movie" aria-label="Search tickets">
                     <select id="ticketStatusFilter" aria-label="Filter tickets by status">
@@ -2730,21 +1707,22 @@ $reports_list = $conn->query("
             </div>
             <div class="table-responsive">
                 <table class="pro-table" id="ticketsTable">
-                    <thead><tr><th>Ticket Code</th><th>Customer</th><th>Movie</th><th>Seats</th><th>Showtime</th><th>Status</th><th>Booked</th><th>View</th></tr></thead>
+                    <thead><tr><th>Ticket Code</th><th>Customer</th><th>Movie</th><th>Seats</th><th>Show</th><th>Status</th><th>Booked</th><th>View</th></tr></thead>
                     <tbody>
                     <?php if ($tickets && $tickets->num_rows > 0): ?>
                         <?php while ($ticket = $tickets->fetch_assoc()):
                             $ticket_cancelled = theaterBookingIsCancelled($ticket);
                             $ticket_code = $ticket['ticket_code'] ?: ('CW-' . str_pad((string)$ticket['id'], 6, '0', STR_PAD_LEFT));
+                            $ticket_show_date = $ticket['show_date'] ?: substr((string)$ticket['booking_date'], 0, 10);
                         ?>
-                            <tr data-ticket-search="<?= htmlspecialchars(strtolower($ticket_code . ' ' . $ticket['user_name'] . ' ' . $ticket['user_email'] . ' ' . $ticket['movie_title']), ENT_QUOTES, 'UTF-8') ?>" data-ticket-status="<?= $ticket_cancelled ? 'cancelled' : 'active' ?>">
-                                <td><strong><?= htmlspecialchars($ticket_code, ENT_QUOTES, 'UTF-8') ?></strong></td>
-                                <td><?= htmlspecialchars($ticket['user_name'], ENT_QUOTES, 'UTF-8') ?><small class="ticket-user-email"><?= htmlspecialchars($ticket['user_email'], ENT_QUOTES, 'UTF-8') ?></small></td>
-                                <td><?= htmlspecialchars($ticket['movie_title'], ENT_QUOTES, 'UTF-8') ?></td>
-                                <td><?= htmlspecialchars($ticket['seat_number'], ENT_QUOTES, 'UTF-8') ?></td>
-                                <td><?= htmlspecialchars($ticket['show_time'], ENT_QUOTES, 'UTF-8') ?></td>
+                            <tr data-ticket-search="<?= $h(strtolower($ticket_code . ' ' . $ticket['user_name'] . ' ' . $ticket['user_email'] . ' ' . $ticket['movie_title'])) ?>" data-ticket-status="<?= $ticket_cancelled ? 'cancelled' : 'active' ?>">
+                                <td><strong><?= $h($ticket_code) ?></strong></td>
+                                <td><?= $h($ticket['user_name']) ?><small class="ticket-user-email"><?= $h($ticket['user_email']) ?></small></td>
+                                <td><?= $h($ticket['movie_title']) ?></td>
+                                <td><?= $h($ticket['seat_number']) ?></td>
+                                <td><?= $h(date('M d, Y', strtotime($ticket_show_date))) ?><small class="ticket-user-email"><?= $h($ticket['show_time']) ?></small></td>
                                 <td><span class="booking-status-badge <?= $ticket_cancelled ? 'cancelled' : 'active' ?>"><?= $ticket_cancelled ? 'Cancelled / Refunded' : 'Active' ?></span></td>
-                                <td><?= htmlspecialchars(date('M d, Y H:i', strtotime($ticket['booking_date'])), ENT_QUOTES, 'UTF-8') ?></td>
+                                <td><?= $h(date('M d, Y H:i', strtotime($ticket['booking_date']))) ?></td>
                                 <td><a href="ticket.php?id=<?= (int)$ticket['id'] ?>" target="_blank" rel="noopener">Open</a></td>
                             </tr>
                         <?php endwhile; ?>
@@ -2757,48 +1735,40 @@ $reports_list = $conn->query("
             <p id="noTicketMatches" class="table-empty" style="display:none;">No tickets match your search and status filter.</p>
         </div>
 
-        <!-- TAB 3: REGISTERED CUSTOMERS -->
-        <div id="usersTab" class="tab-pane pro-card" style="padding: 24px;<?= $active_tab === 'usersTab' ? '' : ' display:none;' ?>">
+        <!-- CUSTOMERS -->
+        <div id="usersTab" class="tab-pane pro-card" style="padding:24px;<?= $active_tab === 'usersTab' ? '' : ' display:none;' ?>">
             <div class="registered-accounts-heading">
-                <div>
-                    <h2>Registered Accounts</h2>
-                    <p>Search by name, email, or account ID and manage access safely.</p>
-                </div>
+                <div><h2>Registered Accounts</h2><p>Audit user activity, manage roles, and enforce moderation.</p></div>
             </div>
             <div class="users-toolbar">
                 <div class="users-search">
                     <i class="fa-solid fa-magnifying-glass"></i>
-                    <input type="search" id="usersSearch" placeholder="Search name, email, or account ID" aria-label="Search registered accounts">
+                    <input type="search" id="usersSearch" placeholder="Search by name, @username, or email" aria-label="Search registered accounts">
                 </div>
                 <div class="user-filter-pills" role="group" aria-label="Filter customer accounts">
-                    <button type="button" class="user-filter-pill active" data-user-filter="all">All <span><?= (int)$user_filter_counts['all'] ?></span></button>
-                    <button type="button" class="user-filter-pill" data-user-filter="active">Active <span><?= (int)$user_filter_counts['active'] ?></span></button>
-                    <button type="button" class="user-filter-pill" data-user-filter="suspended">Suspended <span><?= (int)$user_filter_counts['suspended'] ?></span></button>
-                    <button type="button" class="user-filter-pill" data-user-filter="admin">Admins <span><?= (int)$user_filter_counts['admins'] ?></span></button>
+                    <button type="button" class="user-filter-pill active" data-user-filter="all" aria-pressed="true">All <span><?= (int)$user_filter_counts['all'] ?></span></button>
+                    <button type="button" class="user-filter-pill" data-user-filter="active" aria-pressed="false">Active <span><?= (int)$user_filter_counts['active'] ?></span></button>
+                    <button type="button" class="user-filter-pill" data-user-filter="suspended" aria-pressed="false">Suspended <span><?= (int)$user_filter_counts['suspended'] ?></span></button>
+                    <button type="button" class="user-filter-pill" data-user-filter="admin" aria-pressed="false">Admins <span><?= (int)$user_filter_counts['admins'] ?></span></button>
                 </div>
+            </div>
+            <div class="users-summary-row">
+                <span id="usersResultSummary" aria-live="polite">Showing <?= count($users_rows) ?> of <?= count($users_rows) ?> total registered accounts</span>
+                <span><i class="fa-solid fa-signal"></i> Showing live user accounts</span>
             </div>
             <div class="table-responsive">
                 <table class="pro-table" id="usersTable">
                     <thead>
-                        <tr>
-                            <th>ID</th>
-                            <th>PROFILE</th>
-                            <th>EMAIL</th>
-                            <th>USERNAME</th>
-                            <th>PHONE</th>
-                            <th>ROLE</th>
-                            <th>STATUS</th>
-                            <th>REGISTERED</th>
-                            <th>ACTIVITY</th>
-                            <th>ACTIONS</th>
-                        </tr>
+                        <tr><th>ID</th><th>USER PROFILE</th><th>EMAIL</th><th>ROLE</th><th>STATUS</th><th>MEMBER SINCE</th><th>ACTIVITY</th><th>ACTIONS</th></tr>
                     </thead>
                     <tbody>
-                        <?php if($users_rows): ?>
-                            <?php foreach($users_rows as $u): ?>
+                        <?php if ($users_rows): ?>
+                            <?php foreach ($users_rows as $u): ?>
                                 <?php
                                     $user_is_admin = isProtectedCustomerAccount($u, $protected_admin_user_ids);
-                                    $user_status = strtolower(trim((string)($u['account_status'] ?? 'active')));
+                                    $user_status = !empty($u['is_suspended'])
+                                        ? 'suspended'
+                                        : strtolower(trim((string)($u['account_status'] ?? 'active')));
                                     if (!in_array($user_status, ['active', 'suspended'], true)) {
                                         $user_status = 'active';
                                     }
@@ -2806,43 +1776,35 @@ $reports_list = $conn->query("
                                     $user_role = $user_role === 'admin' ? 'admin' : 'member';
                                     $activity = $user_activity[(int)$u['id']] ?? ['booking_count' => 0, 'ticket_count' => 0];
                                     $user_edit_payload = [
-                                        'id' => (int)$u['id'],
-                                        'name' => (string)$u['name'],
-                                        'username' => (string)($u['username'] ?? ''),
-                                        'email' => (string)$u['email'],
-                                        'phone' => (string)($u['phone'] ?? ''),
-                                        'role' => $user_role,
-                                        'is_verified' => (int)($u['is_verified'] ?? 0),
-                                        'account_status' => $user_status,
+                                        'id' => (int)$u['id'], 'name' => (string)$u['name'], 'username' => (string)($u['username'] ?? ''),
+                                        'email' => (string)$u['email'], 'phone' => (string)($u['phone'] ?? ''), 'role' => $user_role,
+                                        'is_verified' => (int)($u['is_verified'] ?? 0), 'account_status' => $user_status,
+                                        'member_since' => date('M d, Y', strtotime($u['created_at'] ?? 'now')),
+                                        'booking_count' => $activity['booking_count'],
+                                        'ticket_count' => $activity['ticket_count'],
                                     ];
                                     $user_search_text = strtolower((string)$u['name'] . ' ' . (string)($u['username'] ?? '') . ' ' . (string)$u['email'] . ' ' . (string)($u['phone'] ?? '') . ' ' . (int)$u['id']);
                                     $user_avatar_file = basename((string)($u['profile_image'] ?? ''));
                                     $user_avatar_path = __DIR__ . DIRECTORY_SEPARATOR . 'uploads' . DIRECTORY_SEPARATOR . $user_avatar_file;
                                     $user_has_avatar = $user_avatar_file !== '' && is_file($user_avatar_path);
                                 ?>
-                                <tr data-user-search="<?= htmlspecialchars($user_search_text, ENT_QUOTES, 'UTF-8') ?>" data-user-status="<?= htmlspecialchars($user_status, ENT_QUOTES, 'UTF-8') ?>" data-user-role="<?= htmlspecialchars($user_role, ENT_QUOTES, 'UTF-8') ?>">
+                                <tr data-user-search="<?= $h($user_search_text) ?>" data-user-status="<?= $h($user_status) ?>" data-user-role="<?= $h($user_role) ?>">
                                     <td><span style="color:#818cf8; font-weight:800;">#<?= (int)$u['id'] ?></span></td>
                                     <td>
                                         <div class="user-profile-cell">
                                             <?php if ($user_has_avatar): ?>
-                                                <img class="user-avatar-initial" src="<?= htmlspecialchars('uploads/' . rawurlencode($user_avatar_file), ENT_QUOTES, 'UTF-8') ?>" alt="<?= htmlspecialchars($u['name'], ENT_QUOTES, 'UTF-8') ?> profile picture">
+                                                <button type="button" class="user-avatar-preview" data-profile-src="<?= $h('uploads/' . rawurlencode($user_avatar_file)) ?>" aria-label="Enlarge <?= $h($u['name']) ?> profile picture">
+                                                    <img class="user-avatar-initial" src="<?= $h('uploads/' . rawurlencode($user_avatar_file)) ?>" alt="<?= $h($u['name']) ?> profile picture">
+                                                </button>
                                             <?php else: ?>
-                                                <span class="user-avatar-initial"><?= htmlspecialchars(strtoupper(substr(trim((string)$u['name']), 0, 1)), ENT_QUOTES, 'UTF-8') ?></span>
+                                                <span class="user-avatar-initial"><?= $h(strtoupper(substr(trim((string)$u['name']), 0, 1))) ?></span>
                                             <?php endif; ?>
-                                            <span class="user-profile-meta">
-                                                <a href="admin_customer.php?id=<?= (int)$u['id'] ?>" class="user-profile-link"><?= htmlspecialchars($u['name'], ENT_QUOTES, 'UTF-8') ?></a>
-                                            </span>
+                                            <span class="user-profile-meta"><a href="admin_customer.php?id=<?= (int)$u['id'] ?>" class="user-profile-link"><?= $h($u['name']) ?></a><small>@<?= $h($u['username'] ?? 'member') ?></small></span>
                                         </div>
                                     </td>
-                                    <td><?= htmlspecialchars($u['email'], ENT_QUOTES, 'UTF-8') ?></td>
-                                    <td>@<?= htmlspecialchars((string)($u['username'] ?? 'member'), ENT_QUOTES, 'UTF-8') ?></td>
-                                    <td><?= htmlspecialchars((string)($u['phone'] ?? ''), ENT_QUOTES, 'UTF-8') ?: '<span class="muted-cell">Not provided</span>' ?></td>
-                                    <td><span class="user-role-badge <?= $user_role ?>"><?= $user_role === 'admin' ? 'Admin' : 'Customer' ?></span></td>
-                                    <td>
-                                        <span class="account-badge <?= $user_status === 'suspended' ? 'suspended' : 'active' ?>">
-                                            <?= ucfirst($user_status) ?>
-                                        </span>
-                                    </td>
+                                    <td><?= $h($u['email']) ?></td>
+                                    <td><span class="user-role-badge <?= $user_role ?>"><?= $user_role === 'admin' ? 'Admin' : 'Member' ?></span></td>
+                                    <td><span class="account-badge <?= $user_status === 'suspended' ? 'suspended' : 'active' ?>"><?= ucfirst($user_status) ?></span></td>
                                     <td style="color:#94a3b8; white-space:nowrap;"><?= date('M d, Y', strtotime($u['created_at'] ?? 'now')) ?></td>
                                     <td>
                                         <span class="user-activity-pill"><i class="fa-solid fa-receipt"></i> <?= (int)$activity['booking_count'] ?> bookings</span>
@@ -2850,29 +1812,26 @@ $reports_list = $conn->query("
                                     </td>
                                     <td>
                                         <?php if ($user_is_admin): ?>
-                                            <span class="user-role-badge admin">Protected admin</span>
+                                            <div class="account-actions">
+                                                <button type="button" class="account-profile-button" data-user="<?= $h(json_encode($user_edit_payload, JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_TAG | JSON_HEX_AMP)) ?>"><i class="fa-regular fa-id-card"></i> Profile</button>
+                                                <span class="user-role-badge admin">Protected</span>
+                                            </div>
                                         <?php else: ?>
                                             <div class="account-actions">
-                                                <button type="button" class="account-edit-button" data-user="<?= htmlspecialchars(json_encode($user_edit_payload, JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_TAG | JSON_HEX_AMP), ENT_QUOTES, 'UTF-8') ?>">
-                                                    <i class="fa-solid fa-user-pen"></i> Edit
-                                                </button>
+                                                <button type="button" class="account-profile-button" data-user="<?= $h(json_encode($user_edit_payload, JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_TAG | JSON_HEX_AMP)) ?>"><i class="fa-regular fa-id-card"></i> Profile</button>
+                                                <button type="button" class="account-edit-button" data-user="<?= $h(json_encode($user_edit_payload, JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_TAG | JSON_HEX_AMP)) ?>"><i class="fa-solid fa-user-pen"></i> Edit</button>
                                                 <form method="POST" class="account-confirm-form" data-action-label="<?= $user_status === 'active' ? 'Suspend account' : 'Reactivate account' ?>" data-action-message="<?= $user_status === 'active' ? 'This customer will not be able to sign in until the account is reactivated.' : 'This customer will regain access to their account.' ?>">
-                                                    <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
+                                                    <input type="hidden" name="csrf_token" value="<?= $h($csrf_token) ?>">
                                                     <input type="hidden" name="user_id" value="<?= (int)$u['id'] ?>">
                                                     <input type="hidden" name="account_status" value="<?= $user_status === 'active' ? 'suspended' : 'active' ?>">
                                                     <input type="hidden" name="set_user_status" value="1">
-                                                    <button type="submit" class="account-status-button <?= $user_status === 'active' ? 'suspend' : 'reactivate' ?>">
-                                                        <i class="fa-solid <?= $user_status === 'active' ? 'fa-user-slash' : 'fa-user-check' ?>"></i>
-                                                        <?= $user_status === 'active' ? 'Suspend' : 'Reactivate' ?>
-                                                    </button>
+                                                    <button type="submit" class="account-status-button <?= $user_status === 'active' ? 'suspend' : 'reactivate' ?>"><i class="fa-solid <?= $user_status === 'active' ? 'fa-user-slash' : 'fa-user-check' ?>"></i> <?= $user_status === 'active' ? 'Suspend' : 'Reactivate' ?></button>
                                                 </form>
                                                 <form method="POST" class="account-confirm-form" data-action-label="Delete account permanently" data-action-message="Are you sure you want to delete this account and its bookings?">
-                                                    <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
+                                                    <input type="hidden" name="csrf_token" value="<?= $h($csrf_token) ?>">
                                                     <input type="hidden" name="user_id" value="<?= (int)$u['id'] ?>">
                                                     <input type="hidden" name="delete_user" value="1">
-                                                    <button type="submit" class="account-delete-button">
-                                                        <i class="fa-solid fa-trash-can"></i> Delete
-                                                    </button>
+                                                    <button type="submit" class="account-delete-button"><i class="fa-solid fa-trash-can"></i> Delete</button>
                                                 </form>
                                             </div>
                                         <?php endif; ?>
@@ -2880,14 +1839,14 @@ $reports_list = $conn->query("
                                 </tr>
                             <?php endforeach; ?>
                         <?php else: ?>
-                            <tr><td colspan="10" style="text-align: center; color: #94a3b8; padding: 50px;">No registered users found.</td></tr>
+                            <tr><td colspan="8" style="text-align:center; color:#94a3b8; padding:50px;">No registered users found.</td></tr>
                         <?php endif; ?>
                     </tbody>
                 </table>
             </div>
             <p id="noUserMatches" style="display:none; margin:18px 0 0; color:#94a3b8; text-align:center;">No accounts match your search and filters.</p>
             <div class="user-table-pagination">
-                <span id="usersPageSummary">Showing 0 of 0 customers</span>
+                <span id="usersPageSummary">Showing 0 of 0 accounts</span>
                 <div>
                     <button type="button" id="usersPreviousPage" aria-label="Previous customer page">Previous</button>
                     <span id="usersPageNumber">1 / 1</span>
@@ -2896,16 +1855,38 @@ $reports_list = $conn->query("
             </div>
         </div>
 
+        <!-- Customer modals -->
+        <div id="viewCustomerModal" class="account-modal" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="viewCustomerTitle">
+            <div class="account-modal-card account-profile-modal">
+                <div class="account-modal-header">
+                    <div><span class="account-modal-kicker">ACCOUNT PROFILE</span><h2 id="viewCustomerTitle">User Profile</h2></div>
+                    <button type="button" class="account-modal-close" id="closeViewCustomer" aria-label="Close user profile">&times;</button>
+                </div>
+                <div class="account-profile-summary">
+                    <span class="account-profile-avatar" id="viewCustomerInitial"></span>
+                    <div><strong id="viewCustomerName"></strong><small id="viewCustomerUsername"></small></div>
+                </div>
+                <dl class="account-profile-details">
+                    <div><dt>Email</dt><dd id="viewCustomerEmail"></dd></div>
+                    <div><dt>Phone</dt><dd id="viewCustomerPhone"></dd></div>
+                    <div><dt>Role</dt><dd id="viewCustomerRole"></dd></div>
+                    <div><dt>Status</dt><dd id="viewCustomerStatus"></dd></div>
+                    <div><dt>Member since</dt><dd id="viewCustomerSince"></dd></div>
+                    <div><dt>Activity</dt><dd id="viewCustomerActivity"></dd></div>
+                </dl>
+                <div class="account-modal-actions">
+                    <a id="openFullCustomerProfile" class="account-cancel-button" href="#">Open full profile</a>
+                    <button type="button" class="account-save-button" id="closeViewCustomerButton">Done</button>
+                </div>
+            </div>
+        </div>
         <div id="editCustomerModal" class="account-modal" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="editCustomerTitle">
             <form method="POST" class="account-modal-card">
                 <div class="account-modal-header">
-                    <div>
-                        <span class="account-modal-kicker">CUSTOMER PROFILE</span>
-                        <h2 id="editCustomerTitle">Edit Account</h2>
-                    </div>
+                    <div><span class="account-modal-kicker">CUSTOMER PROFILE</span><h2 id="editCustomerTitle">Edit Account</h2></div>
                     <button type="button" class="account-modal-close" onclick="closeCustomerModal()" aria-label="Close edit customer dialog">&times;</button>
                 </div>
-                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
+                <input type="hidden" name="csrf_token" value="<?= $h($csrf_token) ?>">
                 <input type="hidden" name="user_id" id="edit_customer_id">
                 <input type="hidden" name="update_user" value="1">
                 <div class="account-form-grid">
@@ -2913,24 +1894,9 @@ $reports_list = $conn->query("
                     <label>Username<input type="text" name="username" id="edit_customer_username" minlength="3" maxlength="50" pattern="[A-Za-z0-9._-]+" required></label>
                     <label>Email address<input type="email" name="email" id="edit_customer_email" maxlength="100" required></label>
                     <label>Phone<input type="text" name="phone" id="edit_customer_phone" maxlength="20"></label>
-                    <label>Role
-                        <select name="role" id="edit_customer_role">
-                            <option value="member">Customer</option>
-                            <option value="admin">Admin</option>
-                        </select>
-                    </label>
-                    <label>Verification
-                        <select name="is_verified" id="edit_customer_verified">
-                            <option value="1">Verified</option>
-                            <option value="0">Unverified</option>
-                        </select>
-                    </label>
-                    <label>Account status
-                        <select name="account_status" id="edit_customer_status">
-                            <option value="active">Active</option>
-                            <option value="suspended">Suspended</option>
-                        </select>
-                    </label>
+                    <label>Role<select name="role" id="edit_customer_role"><option value="member">Customer</option><option value="admin">Admin</option></select></label>
+                    <label>Verification<select name="is_verified" id="edit_customer_verified"><option value="1">Verified</option><option value="0">Unverified</option></select></label>
+                    <label>Account status<select name="account_status" id="edit_customer_status"><option value="active">Active</option><option value="suspended">Suspended</option></select></label>
                 </div>
                 <div class="account-modal-actions">
                     <button type="button" class="account-cancel-button" onclick="closeCustomerModal()">Cancel</button>
@@ -2942,24 +1908,15 @@ $reports_list = $conn->query("
         <div id="createCustomerModal" class="account-modal" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="createCustomerTitle">
             <form method="POST" class="account-modal-card">
                 <div class="account-modal-header">
-                    <div>
-                        <span class="account-modal-kicker">NEW CUSTOMER</span>
-                        <h2 id="createCustomerTitle">Add User</h2>
-                    </div>
-
+                    <div><span class="account-modal-kicker">NEW CUSTOMER</span><h2 id="createCustomerTitle">Add User</h2></div>
                     <button type="button" class="account-modal-close" onclick="closeCreateCustomerModal()" aria-label="Close add user dialog">&times;</button>
                 </div>
-                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
+                <input type="hidden" name="csrf_token" value="<?= $h($csrf_token) ?>">
                 <div class="account-form-grid">
                     <label>Full name<input type="text" name="name" maxlength="100" required></label>
                     <label>Email address<input type="email" name="email" maxlength="100" required></label>
                     <label>Phone<input type="text" name="phone" maxlength="20"></label>
-                    <label>Role
-                        <select name="role">
-                            <option value="member">Customer</option>
-                            <option value="admin">Admin</option>
-                        </select>
-                    </label>
+                    <label>Role<select name="role"><option value="member">Customer</option><option value="admin">Admin</option></select></label>
                     <label class="account-password-field">Temporary password<input type="password" name="password" minlength="8" autocomplete="new-password" required></label>
                 </div>
                 <div class="account-modal-actions">
@@ -2972,7 +1929,7 @@ $reports_list = $conn->query("
         <div id="accountActionModal" class="account-modal" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="accountActionTitle">
             <div class="account-modal-card account-confirm-card">
                 <div class="account-modal-header">
-                    <div><span class="account-modal-kicker">CONFIRM ACCOUNT ACTION</span><h2 id="accountActionTitle">Confirm action</h2></div>
+                    <div><span class="account-modal-kicker">CONFIRM ACTION</span><h2 id="accountActionTitle">Confirm action</h2></div>
                     <button type="button" class="account-modal-close" id="closeAccountAction" aria-label="Close confirmation dialog">&times;</button>
                 </div>
                 <p id="accountActionMessage" class="account-confirm-message"></p>
@@ -2983,75 +1940,74 @@ $reports_list = $conn->query("
             </div>
         </div>
 
-        <section class="operational-reports-card">
-            <div class="reports-toolbar">
-                <div>
-                    <span class="admin-section-eyebrow">THEATER PERFORMANCE</span>
-                    <h2 style="margin:4px 0 6px; color:#fff;">Ticket Sales Report</h2>
-                    <p style="margin:0; color:#94a3b8;">Movie-wise bookings and paid ticket sales from <?= htmlspecialchars($report_start_date->format('M d, Y'), ENT_QUOTES, 'UTF-8') ?> to <?= htmlspecialchars($report_end_date->modify('-1 day')->format('M d, Y'), ENT_QUOTES, 'UTF-8') ?>.</p>
-                </div>
-                <button type="button" class="report-export-button" onclick="exportMovieReport()"><i class="fa-solid fa-file-csv"></i> Export CSV</button>
-            </div>
-            <form method="GET" class="operational-report-filters">
-                <input type="hidden" name="tab" value="reportsTab">
-                <label>Reporting period
-                    <select name="report_period" class="report-status-filter">
-                        <option value="daily" <?= $report_period === 'daily' ? 'selected' : '' ?>>Daily</option>
-                        <option value="weekly" <?= $report_period === 'weekly' ? 'selected' : '' ?>>Weekly</option>
-                        <option value="monthly" <?= $report_period === 'monthly' ? 'selected' : '' ?>>Monthly</option>
-                    </select>
-                </label>
-                <label>Movie
-                    <select name="report_movie" class="report-status-filter">
-                        <option value="0">All movies</option>
-                        <?php if ($report_movie_options): ?>
-                            <?php while ($report_movie = $report_movie_options->fetch_assoc()): ?>
-                                <option value="<?= (int)$report_movie['id'] ?>" <?= $report_movie_id === (int)$report_movie['id'] ? 'selected' : '' ?>><?= htmlspecialchars($report_movie['title'], ENT_QUOTES, 'UTF-8') ?></option>
-                            <?php endwhile; ?>
-                        <?php endif; ?>
-                    </select>
-                </label>
-                <button type="submit" class="report-action-btn"><i class="fa-solid fa-filter"></i> Apply Filters</button>
-                <label class="report-inline-search">Search report rows
-                    <input type="search" id="movieReportSearch" placeholder="Search movie title">
-                </label>
-            </form>
-            <div class="report-summary-grid">
-                <div><small>Registered Customers</small><strong><?= $total_customers ?></strong></div>
-                <div><small>Active Accounts</small><strong><?= $active_customers ?></strong></div>
-                <div><small>Suspended Accounts</small><strong><?= $suspended_customers ?></strong></div>
-                <div><small>Deleted Accounts</small><strong><?= $deleted_customers ?></strong></div>
-                <div><small>Bookings</small><strong><?= (int)$report_totals['bookings'] ?></strong></div>
-                <div><small>Tickets Sold</small><strong><?= (int)$report_totals['tickets'] ?></strong></div>
-                <div><small>Paid Sales</small><strong>Rs. <?= number_format((float)$report_totals['revenue'], 2) ?></strong></div>
-            </div>
-            <div class="table-responsive">
-                <table class="pro-table" id="movieReportTable">
-                    <thead><tr><th>Movie</th><th>Bookings</th><th>Tickets Sold</th><th>Paid Sales</th><th>Share</th></tr></thead>
-                    <tbody>
-                    <?php if ($movie_report_rows): ?>
-                        <?php foreach ($movie_report_rows as $movie_report_row):
-                            $report_share = $report_totals['tickets'] > 0 ? (int)round(((int)$movie_report_row['ticket_count'] / $report_totals['tickets']) * 100) : 0;
-                        ?>
-                            <tr data-movie-report-search="<?= htmlspecialchars(strtolower((string)$movie_report_row['title']), ENT_QUOTES, 'UTF-8') ?>">
-                                <td><?= htmlspecialchars($movie_report_row['title'], ENT_QUOTES, 'UTF-8') ?></td>
-                                <td><?= (int)$movie_report_row['booking_count'] ?></td>
-                                <td><?= (int)$movie_report_row['ticket_count'] ?></td>
-                                <td>Rs. <?= number_format((float)$movie_report_row['revenue'], 2) ?></td>
-                                <td><div class="report-share-track" aria-label="<?= $report_share ?> percent of tickets"><span style="width:<?= $report_share ?>%;"></span></div><?= $report_share ?>%</td>
-                            </tr>
-                        <?php endforeach; ?>
-                    <?php else: ?>
-                        <tr><td colspan="5" class="table-empty">No active booking data for this period and filter.</td></tr>
-                    <?php endif; ?>
-                    </tbody>
-                </table>
-            </div>
-            <p id="noMovieReportMatches" class="table-empty" style="display:none;">No movie report rows match your search.</p>
-        </section>
-
-        <!-- TAB 4: USER REPORTS -->
+        <!-- REPORTS (sales report + user reports, both inside reportsTab) -->
         <div id="reportsTab" class="tab-pane pro-card" style="padding:24px;<?= $active_tab === 'reportsTab' ? '' : ' display:none;' ?>">
+
+            <section class="operational-reports-card">
+                <div class="reports-toolbar">
+                    <div>
+                        <span class="admin-section-eyebrow">THEATER PERFORMANCE</span>
+                        <h2 style="margin:4px 0 6px; color:#fff;">Ticket Sales Report</h2>
+                        <p style="margin:0; color:#94a3b8;">Movie-wise bookings and paid ticket sales from <?= $h($report_start_date->format('M d, Y')) ?> to <?= $h($report_end_date->modify('-1 day')->format('M d, Y')) ?>.</p>
+                    </div>
+                    <button type="button" class="report-export-button" onclick="exportMovieReport()"><i class="fa-solid fa-file-csv"></i> Export CSV</button>
+                </div>
+                <form method="GET" class="operational-report-filters">
+                    <input type="hidden" name="tab" value="reportsTab">
+                    <label>Reporting period
+                        <select name="report_period" class="report-status-filter">
+                            <option value="daily" <?= $report_period === 'daily' ? 'selected' : '' ?>>Daily</option>
+                            <option value="weekly" <?= $report_period === 'weekly' ? 'selected' : '' ?>>Weekly</option>
+                            <option value="monthly" <?= $report_period === 'monthly' ? 'selected' : '' ?>>Monthly</option>
+                        </select>
+                    </label>
+                    <label>Movie
+                        <select name="report_movie" class="report-status-filter">
+                            <option value="0">All movies</option>
+                            <?php if ($report_movie_options): ?>
+                                <?php while ($report_movie = $report_movie_options->fetch_assoc()): ?>
+                                    <option value="<?= (int)$report_movie['id'] ?>" <?= $report_movie_id === (int)$report_movie['id'] ? 'selected' : '' ?>><?= $h($report_movie['title']) ?></option>
+                                <?php endwhile; ?>
+                            <?php endif; ?>
+                        </select>
+                    </label>
+                    <button type="submit" class="report-action-btn"><i class="fa-solid fa-filter"></i> Apply Filters</button>
+                    <label class="report-inline-search">Search report rows<input type="search" id="movieReportSearch" placeholder="Search movie title"></label>
+                </form>
+                <div class="report-summary-grid">
+                    <div><small>Registered Customers</small><strong><?= $total_customers ?></strong></div>
+                    <div><small>Active Accounts</small><strong><?= $active_customers ?></strong></div>
+                    <div><small>Suspended Accounts</small><strong><?= $suspended_customers ?></strong></div>
+                    <div><small>Deleted Accounts</small><strong><?= $deleted_customers ?></strong></div>
+                    <div><small>Bookings</small><strong><?= (int)$report_totals['bookings'] ?></strong></div>
+                    <div><small>Tickets Sold</small><strong><?= (int)$report_totals['tickets'] ?></strong></div>
+                    <div><small>Paid Sales</small><strong>Rs. <?= number_format((float)$report_totals['revenue'], 2) ?></strong></div>
+                </div>
+                <div class="table-responsive">
+                    <table class="pro-table" id="movieReportTable">
+                        <thead><tr><th>Movie</th><th>Bookings</th><th>Tickets Sold</th><th>Paid Sales</th><th>Share</th></tr></thead>
+                        <tbody>
+                        <?php if ($movie_report_rows): ?>
+                            <?php foreach ($movie_report_rows as $movie_report_row):
+                                $report_share = $report_totals['tickets'] > 0 ? (int)round(((int)$movie_report_row['ticket_count'] / $report_totals['tickets']) * 100) : 0;
+                            ?>
+                                <tr data-movie-report-search="<?= $h(strtolower((string)$movie_report_row['title'])) ?>">
+                                    <td><?= $h($movie_report_row['title']) ?></td>
+                                    <td><?= (int)$movie_report_row['booking_count'] ?></td>
+                                    <td><?= (int)$movie_report_row['ticket_count'] ?></td>
+                                    <td>Rs. <?= number_format((float)$movie_report_row['revenue'], 2) ?></td>
+                                    <td><div class="report-share-track" aria-label="<?= $report_share ?> percent of tickets"><span style="width:<?= $report_share ?>%;"></span></div><?= $report_share ?>%</td>
+                                </tr>
+                            <?php endforeach; ?>
+                        <?php else: ?>
+                            <tr><td colspan="5" class="table-empty">No active booking data for this period and filter.</td></tr>
+                        <?php endif; ?>
+                        </tbody>
+                    </table>
+                </div>
+                <p id="noMovieReportMatches" class="table-empty" style="display:none;">No movie report rows match your search.</p>
+            </section>
+
             <div class="reports-toolbar">
                 <div>
                     <h2 style="margin:0 0 6px; color:#fff;">User Reports</h2>
@@ -3068,44 +2024,28 @@ $reports_list = $conn->query("
             </div>
             <div class="table-responsive report-table-wrap">
                 <table class="pro-table report-table" id="reportsTable">
-                    <thead>
-                        <tr>
-                            <th>ID</th>
-                            <th>Submitted By</th>
-                            <th>Subject &amp; Details</th>
-                            <th>Status</th>
-                            <th>Created</th>
-                            <th>Actions</th>
-                        </tr>
-                    </thead>
+                    <thead><tr><th>ID</th><th>Submitted By</th><th>Subject &amp; Details</th><th>Status</th><th>Created</th><th>Actions</th></tr></thead>
                     <tbody>
                         <?php if ($reports_list && $reports_list->num_rows > 0): ?>
                             <?php while ($report = $reports_list->fetch_assoc()):
                                 $report_status = in_array($report['status'], ['Pending', 'Reviewed', 'Resolved'], true) ? $report['status'] : 'Pending';
                             ?>
-                                <tr data-report-status="<?= htmlspecialchars(strtolower($report_status), ENT_QUOTES, 'UTF-8') ?>">
+                                <tr data-report-status="<?= $h(strtolower($report_status)) ?>">
                                     <td>#<?= (int)$report['id'] ?></td>
                                     <td>
-                                        <strong style="color:#fff;"><?= htmlspecialchars($report['user_name'] ?: 'Guest', ENT_QUOTES, 'UTF-8') ?></strong>
-                                        <?php if (!empty($report['user_email'])): ?>
-                                            <span class="report-user-email"><?= htmlspecialchars($report['user_email'], ENT_QUOTES, 'UTF-8') ?></span>
-                                        <?php endif; ?>
+                                        <strong style="color:#fff;"><?= $h($report['user_name'] ?: 'Guest') ?></strong>
+                                        <?php if (!empty($report['user_email'])): ?><span class="report-user-email"><?= $h($report['user_email']) ?></span><?php endif; ?>
                                     </td>
                                     <td class="report-detail-cell">
-                                        <strong style="color:#e2e8f0;"><?= htmlspecialchars($report['subject'], ENT_QUOTES, 'UTF-8') ?></strong>
-                                        <details>
-                                            <summary>View full report</summary>
-                                            <p class="report-message"><?= nl2br(htmlspecialchars($report['message'], ENT_QUOTES, 'UTF-8')) ?></p>
-                                        </details>
-                                        <?php if (!empty($report['admin_note'])): ?>
-                                            <p class="report-note-preview"><strong>Admin note:</strong> <?= nl2br(htmlspecialchars($report['admin_note'], ENT_QUOTES, 'UTF-8')) ?></p>
-                                        <?php endif; ?>
+                                        <strong style="color:#e2e8f0;"><?= $h($report['subject']) ?></strong>
+                                        <details><summary>View full report</summary><p class="report-message"><?= nl2br($h($report['message'])) ?></p></details>
+                                        <?php if (!empty($report['admin_note'])): ?><p class="report-note-preview"><strong>Admin note:</strong> <?= nl2br($h($report['admin_note'])) ?></p><?php endif; ?>
                                     </td>
-                                    <td><span class="report-status-badge <?= htmlspecialchars(strtolower($report_status), ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($report_status, ENT_QUOTES, 'UTF-8') ?></span></td>
-                                    <td><?= htmlspecialchars(date('M d, Y H:i', strtotime($report['created_at'])), ENT_QUOTES, 'UTF-8') ?></td>
+                                    <td><span class="report-status-badge <?= $h(strtolower($report_status)) ?>"><?= $h($report_status) ?></span></td>
+                                    <td><?= $h(date('M d, Y H:i', strtotime($report['created_at']))) ?></td>
                                     <td>
                                         <form method="POST" class="report-update-form">
-                                            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
+                                            <input type="hidden" name="csrf_token" value="<?= $h($csrf_token) ?>">
                                             <input type="hidden" name="report_id" value="<?= (int)$report['id'] ?>">
                                             <label class="sr-only" for="report-status-<?= (int)$report['id'] ?>">Report status</label>
                                             <select id="report-status-<?= (int)$report['id'] ?>" name="report_status" class="report-status-filter">
@@ -3114,11 +2054,11 @@ $reports_list = $conn->query("
                                                 <?php endforeach; ?>
                                             </select>
                                             <label class="sr-only" for="report-note-<?= (int)$report['id'] ?>">Admin note</label>
-                                            <textarea id="report-note-<?= (int)$report['id'] ?>" name="admin_note" rows="2" placeholder="Optional admin note"><?= htmlspecialchars($report['admin_note'] ?? '', ENT_QUOTES, 'UTF-8') ?></textarea>
+                                            <textarea id="report-note-<?= (int)$report['id'] ?>" name="admin_note" rows="2" placeholder="Optional admin note"><?= $h($report['admin_note'] ?? '') ?></textarea>
                                             <button type="submit" name="update_report" class="report-action-btn">Save review</button>
                                         </form>
                                         <form method="POST" onsubmit="return confirm('Delete this report permanently?');">
-                                            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
+                                            <input type="hidden" name="csrf_token" value="<?= $h($csrf_token) ?>">
                                             <input type="hidden" name="report_id" value="<?= (int)$report['id'] ?>">
                                             <button type="submit" name="delete_report" class="report-delete-btn"><i class="fa-solid fa-trash-can"></i> Delete</button>
                                         </form>
@@ -3136,185 +2076,93 @@ $reports_list = $conn->query("
 
     </main>
 
-    <!-- SCREENSHOT PREVIEW MODAL -->
-    <div id="screenshotModal" style="display:none; position:fixed; inset:0; z-index:9999; background:rgba(0,0,0,0.85); backdrop-filter:blur(12px); align-items:center; justify-content:center; padding:20px;">
+    <!-- Screenshot modal -->
+    <div id="screenshotModal" style="display:none; position:fixed; inset:0; z-index:9999; background:rgba(0,0,0,.85); backdrop-filter:blur(12px); align-items:center; justify-content:center; padding:20px;">
         <div class="pro-card" style="width:100%; max-width:520px; max-height:90vh; display:flex; flex-direction:column; padding:24px; text-align:center;">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:18px; border-bottom:1px solid var(--pro-border); padding-bottom:12px;">
                 <h3 style="color:#fff; font-size:18px; margin:0;"><i class="fa-solid fa-receipt" style="color:var(--accent-primary); margin-right:8px;"></i> Payment Screenshot Viewer</h3>
-                <button onclick="closeScreenshotModal()" style="background:none; border:none; color:#94a3b8; font-size:20px; cursor:pointer;"><i class="fa-solid fa-xmark"></i></button>
+                <button onclick="closeScreenshotModal()" aria-label="Close" style="background:none; border:none; color:#94a3b8; font-size:20px; cursor:pointer;"><i class="fa-solid fa-xmark"></i></button>
             </div>
             <div style="overflow-y:auto; flex-grow:1; display:flex; justify-content:center; align-items:center;">
                 <img id="modalImageSrc" src="" alt="Payment Screenshot" style="max-width:100%; max-height:70vh; border-radius:10px; border:1px solid var(--pro-border); object-fit:contain;">
             </div>
             <div style="margin-top:18px;">
-                <a id="downloadImageBtn" href="" target="_blank" class="btn btn-outline btn-sm" style="font-size:13px; border-radius: 8px; padding: 8px 16px;">
-                    <i class="fa-solid fa-arrow-up-right-from-square"></i> Open Original Image
-                </a>
+                <a id="downloadImageBtn" href="" target="_blank" rel="noopener" class="btn btn-outline btn-sm" style="font-size:13px; border-radius:8px; padding:8px 16px;"><i class="fa-solid fa-arrow-up-right-from-square"></i> Open Original Image</a>
             </div>
         </div>
     </div>
+    <div id="profilePreviewModal" style="display:none; position:fixed; inset:0; z-index:10000; background:rgba(0,0,0,.85); backdrop-filter:blur(12px); align-items:center; justify-content:center; padding:20px;" role="dialog" aria-modal="true" aria-label="Customer profile picture preview">
+        <button type="button" id="closeProfilePreview" aria-label="Close profile picture preview" style="position:absolute; top:24px; right:28px; border:0; background:transparent; color:#fff; font-size:30px; cursor:pointer;"><i class="fa-solid fa-xmark"></i></button>
+        <img id="profilePreviewImage" class="profile-preview-image" src="" alt="Customer profile picture">
+    </div>
 
-    <!-- Add Movie Modal -->
-    <div id="addMovieModal" style="display:none; position:fixed; inset:0; z-index:999; background:rgba(0,0,0,0.85); backdrop-filter:blur(12px); align-items:center; justify-content:center; padding:20px;">
+    <?php
+    $movie_modal_input = 'background:rgba(5,7,11,0.6); border-color:var(--pro-border); color:#fff; border-radius:10px; padding:12px;';
+    $movie_modal_label = 'color:#94a3b8; font-size:13px; font-weight:600;';
+    foreach (['add' => ['addMovieModal', 'fa-plus-circle', 'Add New Movie', 'add_movie', 'fa-check', 'Save & Publish Movie', ''],
+              'edit' => ['editMovieModal', 'fa-pen-to-square', 'Edit Movie Details', 'edit_movie', 'fa-floppy-disk', 'Update Movie Details', 'edit_']] as $mode => $cfg):
+        [$modal_id, $modal_icon, $modal_title, $submit_name, $submit_icon, $submit_label, $p] = $cfg;
+        $is_add = $mode === 'add';
+    ?>
+    <div id="<?= $modal_id ?>" style="display:none; position:fixed; inset:0; z-index:999; background:rgba(0,0,0,.85); backdrop-filter:blur(12px); align-items:center; justify-content:center; padding:20px;">
         <div class="pro-card" style="width:100%; max-width:650px; max-height:90vh; overflow-y:auto; padding:35px;">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:24px; border-bottom:1px solid var(--pro-border); padding-bottom:15px;">
-                <h3 style="color:#fff; margin:0; font-size:20px;"><i class="fa-solid fa-plus-circle" style="color:#6366f1; margin-right:8px;"></i> Add New Movie</h3>
-                <button onclick="document.getElementById('addMovieModal').style.display='none'" style="background:none; border:none; color:#94a3b8; font-size:22px; cursor:pointer;"><i class="fa-solid fa-xmark"></i></button>
+                <h3 style="color:#fff; margin:0; font-size:20px;"><i class="fa-solid <?= $modal_icon ?>" style="color:#6366f1; margin-right:8px;"></i> <?= $modal_title ?></h3>
+                <button type="button" onclick="document.getElementById('<?= $modal_id ?>').style.display='none'" aria-label="Close" style="background:none; border:none; color:#94a3b8; font-size:22px; cursor:pointer;"><i class="fa-solid fa-xmark"></i></button>
             </div>
-
             <form method="POST">
-                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
+                <input type="hidden" name="csrf_token" value="<?= $h($csrf_token) ?>">
+                <?php if (!$is_add): ?><input type="hidden" name="movie_id" id="edit_id"><?php endif; ?>
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:18px;">
-                    <div class="form-group" style="grid-column:1/-1;">
-                        <label class="form-label" style="color:#94a3b8; font-size:13px; font-weight:600;">Movie Title *</label>
-                        <input type="text" name="title" class="form-control" style="background:rgba(5,7,11,0.6); border-color:var(--pro-border); color:#fff; border-radius: 10px; padding: 12px;" required>
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label" style="color:#94a3b8; font-size:13px; font-weight:600;">Genre *</label>
-                        <input type="text" name="genre" class="form-control" style="background:rgba(5,7,11,0.6); border-color:var(--pro-border); color:#fff; border-radius: 10px; padding: 12px;" required>
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label" style="color:#94a3b8; font-size:13px; font-weight:600;">Duration (Mins) *</label>
-                        <input type="number" name="duration" class="form-control" style="background:rgba(5,7,11,0.6); border-color:var(--pro-border); color:#fff; border-radius: 10px; padding: 12px;" required>
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label" style="color:#94a3b8; font-size:13px; font-weight:600;">Ticket Price (Rs.) *</label>
-                        <input type="number" step="0.01" name="price" class="form-control" style="background:rgba(5,7,11,0.6); border-color:var(--pro-border); color:#fff; border-radius: 10px; padding: 12px;" required>
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label" style="color:#94a3b8; font-size:13px; font-weight:600;">Rating (0 - 10)</label>
-                        <input type="number" step="0.1" name="rating" class="form-control" style="background:rgba(5,7,11,0.6); border-color:var(--pro-border); color:#fff; border-radius: 10px; padding: 12px;" value="8.9">
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label" style="color:#94a3b8; font-size:13px; font-weight:600;">Screening / Release Date</label>
-                        <input type="date" name="release_date" class="form-control" style="background:rgba(5,7,11,0.6); border-color:var(--pro-border); color:#fff; border-radius: 10px; padding: 12px;">
-                    </div>
-                    <div class="form-group" style="grid-column:1/-1;">
-                        <label class="form-label" style="color:#94a3b8; font-size:13px; font-weight:600;">Poster Image URL</label>
-                        <input type="url" name="poster_image" class="form-control" style="background:rgba(5,7,11,0.6); border-color:var(--pro-border); color:#fff; border-radius: 10px; padding: 12px;">
-                    </div>
-                    <div class="form-group" style="grid-column:1/-1;">
-                        <label class="form-label" style="color:#94a3b8; font-size:13px; font-weight:600;">YouTube Trailer URL *</label>
-                        <input type="url" name="trailer_url" class="form-control" placeholder="https://www.youtube.com/watch?v=XXXXXXXXXXX" required style="background:rgba(5,7,11,0.6); border-color:var(--pro-border); color:#fff; border-radius: 10px; padding: 12px;">
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label" style="color:#94a3b8; font-size:13px; font-weight:600;">Movie Status</label>
-                        <select name="status" class="form-control" style="background:rgba(5,7,11,0.6); border-color:var(--pro-border); color:#fff; border-radius: 10px; padding: 12px;">
+                    <div class="form-group" style="grid-column:1/-1;"><label class="form-label" style="<?= $movie_modal_label ?>">Movie Title *</label><input type="text" name="title" <?= $is_add ? '' : 'id="edit_title"' ?> class="form-control" style="<?= $movie_modal_input ?>" required></div>
+                    <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Genre *</label><input type="text" name="genre" <?= $is_add ? '' : 'id="edit_genre"' ?> class="form-control" style="<?= $movie_modal_input ?>" required></div>
+                    <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Duration (Mins) *</label><input type="number" name="duration" <?= $is_add ? '' : 'id="edit_duration"' ?> class="form-control" style="<?= $movie_modal_input ?>" required></div>
+                    <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Ticket Price (Rs.) *</label><input type="number" step="0.01" name="price" <?= $is_add ? '' : 'id="edit_price"' ?> class="form-control" style="<?= $movie_modal_input ?>" required></div>
+                    <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Rating (0 - 10)</label><input type="number" step="0.1" name="rating" <?= $is_add ? 'value="8.9"' : 'id="edit_rating"' ?> class="form-control" style="<?= $movie_modal_input ?>"></div>
+                    <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Screening / Release Date</label><input type="date" name="release_date" <?= $is_add ? '' : 'id="edit_release_date"' ?> class="form-control" style="<?= $movie_modal_input ?>"></div>
+                    <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Preorder Start Date (Optional)</label><input type="date" name="preorder_start_date" <?= $is_add ? '' : 'id="edit_preorder_start_date"' ?> class="form-control" style="<?= $movie_modal_input ?>"></div>
+                    <div class="form-group" style="grid-column:1/-1;"><label class="form-label" style="<?= $movie_modal_label ?>">Poster Image URL</label><input type="url" name="poster_image" <?= $is_add ? '' : 'id="edit_poster"' ?> class="form-control" style="<?= $movie_modal_input ?>"></div>
+                    <div class="form-group" style="grid-column:1/-1;"><label class="form-label" style="<?= $movie_modal_label ?>">YouTube Trailer URL *</label><input type="url" name="trailer_url" <?= $is_add ? '' : 'id="edit_trailer"' ?> placeholder="https://www.youtube.com/watch?v=XXXXXXXXXXX" required class="form-control" style="<?= $movie_modal_input ?>"></div>
+                    <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Movie Status</label>
+                        <select name="status" <?= $is_add ? '' : 'id="edit_status"' ?> class="form-control" style="<?= $movie_modal_input ?>">
                             <option value="now_showing" style="background:#0f1420;">Now Showing</option>
                             <option value="coming_soon" style="background:#0f1420;">Coming Soon</option>
                         </select>
                     </div>
-                    <div class="form-group">
-                        <label class="form-label" style="color:#94a3b8; font-size:13px; font-weight:600;">Daily Showtimes</label>
-                        <input type="text" name="show_times" class="form-control" style="background:rgba(5,7,11,0.6); border-color:var(--pro-border); color:#fff; border-radius: 10px; padding: 12px;" value="11:00 AM, 03:00 PM, 07:00 PM">
-                    </div>
-                    <div class="form-group" style="grid-column:1/-1;">
-                        <label class="form-label" style="color:#94a3b8; font-size:13px; font-weight:600;">Description</label>
-                        <textarea name="description" class="form-control" style="background:rgba(5,7,11,0.6); border-color:var(--pro-border); color:#fff; border-radius: 10px; padding: 12px;" rows="3"></textarea>
-                    </div>
+                    <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Daily Showtimes</label><input type="text" name="show_times" <?= $is_add ? 'value="11:00 AM, 03:00 PM, 07:00 PM"' : 'id="edit_show_times"' ?> class="form-control" style="<?= $movie_modal_input ?>"></div>
+                    <div class="form-group" style="grid-column:1/-1;"><label class="form-label" style="<?= $movie_modal_label ?>">Description</label><textarea name="description" <?= $is_add ? '' : 'id="edit_desc"' ?> class="form-control" style="<?= $movie_modal_input ?>" rows="3"></textarea></div>
                 </div>
-                <button type="submit" name="add_movie" class="btn btn-accent btn-lg" style="width:100%; margin-top:20px; border-radius: 12px; font-weight: 700; background: linear-gradient(135deg, #6366f1, #4f46e5); padding: 14px;">
-                    <i class="fa-solid fa-check"></i> Save & Publish Movie
-                </button>
+                <button type="submit" name="<?= $submit_name ?>" class="btn btn-accent btn-lg" style="width:100%; margin-top:20px; border-radius:12px; font-weight:700; background:linear-gradient(135deg,#6366f1,#4f46e5); padding:14px;"><i class="fa-solid <?= $submit_icon ?>"></i> <?= $submit_label ?></button>
             </form>
         </div>
     </div>
-
-    <!-- Edit Movie Modal -->
-    <div id="editMovieModal" style="display:none; position:fixed; inset:0; z-index:999; background:rgba(0,0,0,0.85); backdrop-filter:blur(12px); align-items:center; justify-content:center; padding:20px;">
-        <div class="pro-card" style="width:100%; max-width:650px; max-height:90vh; overflow-y:auto; padding:35px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:24px; border-bottom:1px solid var(--pro-border); padding-bottom:15px;">
-                <h3 style="color:#fff; margin:0; font-size:20px;"><i class="fa-solid fa-pen-to-square" style="color:#6366f1; margin-right:8px;"></i> Edit Movie Details</h3>
-                <button onclick="document.getElementById('editMovieModal').style.display='none'" style="background:none; border:none; color:#94a3b8; font-size:22px; cursor:pointer;"><i class="fa-solid fa-xmark"></i></button>
-            </div>
-
-            <form method="POST">
-                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
-                <input type="hidden" name="movie_id" id="edit_id">
-                <div style="display:grid; grid-template-columns:1fr 1fr; gap:18px;">
-                    <div class="form-group" style="grid-column:1/-1;">
-                        <label class="form-label" style="color:#94a3b8; font-size:13px; font-weight:600;">Movie Title</label>
-                        <input type="text" name="title" id="edit_title" class="form-control" style="background:rgba(5,7,11,0.6); border-color:var(--pro-border); color:#fff; border-radius: 10px; padding: 12px;" required>
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label" style="color:#94a3b8; font-size:13px; font-weight:600;">Genre</label>
-                        <input type="text" name="genre" id="edit_genre" class="form-control" style="background:rgba(5,7,11,0.6); border-color:var(--pro-border); color:#fff; border-radius: 10px; padding: 12px;" required>
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label" style="color:#94a3b8; font-size:13px; font-weight:600;">Duration (Mins)</label>
-                        <input type="number" name="duration" id="edit_duration" class="form-control" style="background:rgba(5,7,11,0.6); border-color:var(--pro-border); color:#fff; border-radius: 10px; padding: 12px;" required>
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label" style="color:#94a3b8; font-size:13px; font-weight:600;">Ticket Price (Rs.)</label>
-                        <input type="number" step="0.01" name="price" id="edit_price" class="form-control" style="background:rgba(5,7,11,0.6); border-color:var(--pro-border); color:#fff; border-radius: 10px; padding: 12px;" required>
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label" style="color:#94a3b8; font-size:13px; font-weight:600;">Rating</label>
-                        <input type="number" step="0.1" name="rating" id="edit_rating" class="form-control" style="background:rgba(5,7,11,0.6); border-color:var(--pro-border); color:#fff; border-radius: 10px; padding: 12px;">
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label" style="color:#94a3b8; font-size:13px; font-weight:600;">Screening / Release Date</label>
-                        <input type="date" name="release_date" id="edit_release_date" class="form-control" style="background:rgba(5,7,11,0.6); border-color:var(--pro-border); color:#fff; border-radius: 10px; padding: 12px;">
-                    </div>
-                    <div class="form-group" style="grid-column:1/-1;">
-                        <label class="form-label" style="color:#94a3b8; font-size:13px; font-weight:600;">Poster Image URL</label>
-                        <input type="url" name="poster_image" id="edit_poster" class="form-control" style="background:rgba(5,7,11,0.6); border-color:var(--pro-border); color:#fff; border-radius: 10px; padding: 12px;">
-                    </div>
-                    <div class="form-group" style="grid-column:1/-1;">
-                        <label class="form-label" style="color:#94a3b8; font-size:13px; font-weight:600;">YouTube Trailer URL *</label>
-                        <input type="url" name="trailer_url" id="edit_trailer" placeholder="https://www.youtube.com/watch?v=XXXXXXXXXXX" required class="form-control" style="background:rgba(5,7,11,0.6); border-color:var(--pro-border); color:#fff; border-radius: 10px; padding: 12px;">
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label" style="color:#94a3b8; font-size:13px; font-weight:600;">Status</label>
-                        <select name="status" id="edit_status" class="form-control" style="background:rgba(5,7,11,0.6); border-color:var(--pro-border); color:#fff; border-radius: 10px; padding: 12px;">
-                            <option value="now_showing" style="background:#0f1420;">Now Showing</option>
-                            <option value="coming_soon" style="background:#0f1420;">Coming Soon</option>
-                        </select>
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label" style="color:#94a3b8; font-size:13px; font-weight:600;">Daily Showtimes</label>
-                        <input type="text" name="show_times" id="edit_show_times" class="form-control" style="background:rgba(5,7,11,0.6); border-color:var(--pro-border); color:#fff; border-radius: 10px; padding: 12px;">
-                    </div>
-                    <div class="form-group" style="grid-column:1/-1;">
-                        <label class="form-label" style="color:#94a3b8; font-size:13px; font-weight:600;">Description</label>
-                        <textarea name="description" id="edit_desc" class="form-control" style="background:rgba(5,7,11,0.6); border-color:var(--pro-border); color:#fff; border-radius: 10px; padding: 12px;" rows="3"></textarea>
-                    </div>
-                </div>
-                <button type="submit" name="edit_movie" class="btn btn-accent btn-lg" style="width:100%; margin-top:20px; border-radius: 12px; font-weight: 700; background: linear-gradient(135deg, #6366f1, #4f46e5); padding: 14px;">
-                    <i class="fa-solid fa-floppy-disk"></i> Update Movie Details
-                </button>
-            </form>
-        </div>
-    </div>
+    <?php endforeach; ?>
 
     <script>
-    function switchTab(tabId, btn) {
-        document.querySelectorAll('.tab-pane').forEach(p => p.style.display = 'none');
-        document.querySelectorAll('.pro-tab-btn').forEach(b => {
-            b.classList.remove('active');
-            b.setAttribute('aria-selected', 'false');
-        });
-        document.getElementById(tabId).style.display = 'block';
-        btn.classList.add('active');
-        btn.setAttribute('aria-selected', 'true');
-    }
-
-    const initialTab = <?= json_encode($active_tab) ?>;
-    const initialTabButton = document.querySelector(`[data-tab-target="${initialTab}"]`);
-    if (initialTabButton) {
-        switchTab(initialTab, initialTabButton);
-    }
-
     function toggleAdminSidebar() {
         const isOpen = document.body.classList.toggle('admin-sidebar-open');
         document.getElementById('adminMenuToggle').setAttribute('aria-expanded', String(isOpen));
     }
-
     function closeAdminSidebar() {
         document.body.classList.remove('admin-sidebar-open');
         document.getElementById('adminMenuToggle').setAttribute('aria-expanded', 'false');
     }
+    const adminThemeSelect = document.getElementById('adminThemeSelect');
+    const adminThemeToggle = document.getElementById('adminThemeToggle');
+    function updateAdminThemeToggle() {
+        const isDark = document.documentElement.dataset.theme === 'dark';
+        adminThemeToggle.innerHTML = `<i class="fa-solid ${isDark ? 'fa-moon' : 'fa-sun'}"></i>`;
+        adminThemeToggle.setAttribute('aria-label', `Change color theme, currently ${isDark ? 'dark' : 'light'}`);
+    }
+    adminThemeSelect.addEventListener('change', () => requestAnimationFrame(updateAdminThemeToggle));
+    adminThemeToggle.addEventListener('click', () => {
+        adminThemeSelect.value = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+        adminThemeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        requestAnimationFrame(updateAdminThemeToggle);
+    });
+    updateAdminThemeToggle();
 
+    /* Customer modals */
     function openCustomerModal(user) {
         document.getElementById('edit_customer_id').value = user.id;
         document.getElementById('edit_customer_name').value = user.name || '';
@@ -3328,44 +2176,48 @@ $reports_list = $conn->query("
         document.getElementById('editCustomerModal').style.display = 'flex';
         document.getElementById('edit_customer_name').focus();
     }
-
-    function closeCustomerModal() {
-        document.getElementById('editCustomerModal').style.display = 'none';
-    }
-
+    function closeCustomerModal() { document.getElementById('editCustomerModal').style.display = 'none'; }
     function openCreateCustomerModal() {
         document.getElementById('createCustomerModal').style.display = 'flex';
         document.querySelector('#createCustomerModal input[name="name"]').focus();
     }
-
-    function closeCreateCustomerModal() {
-        document.getElementById('createCustomerModal').style.display = 'none';
-    }
+    function closeCreateCustomerModal() { document.getElementById('createCustomerModal').style.display = 'none'; }
 
     document.querySelectorAll('.account-edit-button').forEach((button) => {
         button.addEventListener('click', () => openCustomerModal(JSON.parse(button.dataset.user)));
     });
-
-    document.getElementById('editCustomerModal').addEventListener('click', (event) => {
-        if (event.target.id === 'editCustomerModal') {
-            closeCustomerModal();
-        }
+    ['viewCustomerModal', 'editCustomerModal', 'createCustomerModal'].forEach((id) => {
+        document.getElementById(id).addEventListener('click', (event) => {
+            if (event.target.id === id) document.getElementById(id).style.display = 'none';
+        });
     });
-    document.getElementById('createCustomerModal').addEventListener('click', (event) => {
-        if (event.target.id === 'createCustomerModal') {
-            closeCreateCustomerModal();
-        }
+    function openCustomerProfile(user) {
+        document.getElementById('viewCustomerInitial').textContent = (user.name || '?').trim().charAt(0).toUpperCase();
+        document.getElementById('viewCustomerName').textContent = user.name || 'Unknown user';
+        document.getElementById('viewCustomerUsername').textContent = '@' + (user.username || 'member');
+        document.getElementById('viewCustomerEmail').textContent = user.email || 'Not provided';
+        document.getElementById('viewCustomerPhone').textContent = user.phone || 'Not provided';
+        document.getElementById('viewCustomerRole').textContent = user.role === 'admin' ? 'Administrator' : 'Member';
+        document.getElementById('viewCustomerStatus').textContent = user.account_status === 'suspended' ? 'Suspended' : 'Active';
+        document.getElementById('viewCustomerSince').textContent = user.member_since || 'Unknown';
+        document.getElementById('viewCustomerActivity').textContent = `${user.booking_count || 0} bookings · ${user.ticket_count || 0} tickets`;
+        document.getElementById('openFullCustomerProfile').href = `admin_customer.php?id=${encodeURIComponent(user.id)}`;
+        document.getElementById('viewCustomerModal').style.display = 'flex';
+        document.getElementById('closeViewCustomerButton').focus();
+    }
+    function closeCustomerProfile() { document.getElementById('viewCustomerModal').style.display = 'none'; }
+    document.querySelectorAll('.account-profile-button').forEach((button) => {
+        button.addEventListener('click', () => openCustomerProfile(JSON.parse(button.dataset.user)));
     });
-
+    document.getElementById('closeViewCustomer').addEventListener('click', closeCustomerProfile);
+    document.getElementById('closeViewCustomerButton').addEventListener('click', closeCustomerProfile);
     document.addEventListener('keydown', (event) => {
         if (event.key === 'Escape') {
-            closeCustomerModal();
-            closeCreateCustomerModal();
-            closeAdminSidebar();
-            closeAccountActionModal();
+            closeCustomerModal(); closeCreateCustomerModal(); closeCustomerProfile(); closeAdminSidebar(); closeAccountActionModal();
         }
     });
 
+    /* Confirmation dialog (suspend / reactivate / delete) */
     let pendingAccountForm = null;
     const accountActionModal = document.getElementById('accountActionModal');
     function openAccountActionConfirmation(form, label, message) {
@@ -3376,11 +2228,7 @@ $reports_list = $conn->query("
         document.getElementById('confirmAccountAction').textContent = submitButton ? submitButton.innerText.trim() : 'Confirm';
         accountActionModal.style.display = 'flex';
     }
-
-    function closeAccountActionModal() {
-        accountActionModal.style.display = 'none';
-        pendingAccountForm = null;
-    }
+    function closeAccountActionModal() { accountActionModal.style.display = 'none'; pendingAccountForm = null; }
     document.querySelectorAll('.account-confirm-form').forEach((form) => {
         form.addEventListener('submit', (event) => {
             event.preventDefault();
@@ -3401,15 +2249,12 @@ $reports_list = $conn->query("
     });
     document.getElementById('cancelAccountAction').addEventListener('click', closeAccountActionModal);
     document.getElementById('closeAccountAction').addEventListener('click', closeAccountActionModal);
-    accountActionModal.addEventListener('click', (event) => {
-        if (event.target === accountActionModal) closeAccountActionModal();
-    });
+    accountActionModal.addEventListener('click', (event) => { if (event.target === accountActionModal) closeAccountActionModal(); });
     document.getElementById('confirmAccountAction').addEventListener('click', () => {
-        if (pendingAccountForm) {
-            HTMLFormElement.prototype.submit.call(pendingAccountForm);
-        }
+        if (pendingAccountForm) HTMLFormElement.prototype.submit.call(pendingAccountForm);
     });
 
+    /* Users table: search, filter, sort, pagination */
     let activeUserFilter = 'all';
     let activeUserSort = { column: 0, direction: -1 };
     let usersPage = 1;
@@ -3428,60 +2273,42 @@ $reports_list = $conn->query("
         matchingRows.sort((left, right) => {
             const leftValue = left.cells[activeUserSort.column].innerText.trim();
             const rightValue = right.cells[activeUserSort.column].innerText.trim();
-            if (activeUserSort.column === 0) {
-                return (Number(leftValue.replace('#', '')) - Number(rightValue.replace('#', ''))) * activeUserSort.direction;
-            }
-            if (activeUserSort.column === 7) {
-                return (Date.parse(leftValue) - Date.parse(rightValue)) * activeUserSort.direction;
-            }
+            if (activeUserSort.column === 0) return (Number(leftValue.replace('#', '')) - Number(rightValue.replace('#', ''))) * activeUserSort.direction;
+            if (activeUserSort.column === 5) return (Date.parse(leftValue) - Date.parse(rightValue)) * activeUserSort.direction;
             return leftValue.localeCompare(rightValue, undefined, { numeric: true, sensitivity: 'base' }) * activeUserSort.direction;
         });
         const pageCount = Math.max(1, Math.ceil(matchingRows.length / usersPageSize));
         usersPage = Math.min(usersPage, pageCount);
         const firstVisible = (usersPage - 1) * usersPageSize;
         const visibleRows = new Set(matchingRows.slice(firstVisible, firstVisible + usersPageSize));
-        rows.forEach((row) => {
-            row.style.display = visibleRows.has(row) ? '' : 'none';
-        });
+        const tbody = document.querySelector('#usersTable tbody');
+        matchingRows.forEach((row) => tbody.appendChild(row));
+        rows.forEach((row) => { row.style.display = visibleRows.has(row) ? '' : 'none'; });
         document.getElementById('noUserMatches').style.display = rows.length > 0 && matchingRows.length === 0 ? 'block' : 'none';
+        document.getElementById('usersResultSummary').textContent = `Showing ${Math.min(visibleRows.size, matchingRows.length)} of ${rows.length} total registered accounts`;
         document.getElementById('usersPageSummary').textContent = matchingRows.length === 0
-            ? 'Showing 0 of 0 customers'
-            : `Showing ${firstVisible + 1}–${Math.min(firstVisible + usersPageSize, matchingRows.length)} of ${matchingRows.length} customers`;
+            ? 'Showing 0 of 0 accounts'
+            : `Showing ${firstVisible + 1}–${Math.min(firstVisible + usersPageSize, matchingRows.length)} of ${matchingRows.length} accounts`;
         document.getElementById('usersPageNumber').textContent = `${usersPage} / ${pageCount}`;
         document.getElementById('usersPreviousPage').disabled = usersPage <= 1;
         document.getElementById('usersNextPage').disabled = usersPage >= pageCount;
     }
-
-    usersSearch.addEventListener('input', () => {
-        usersPage = 1;
-        filterUsersTable();
-    });
-    document.getElementById('usersPreviousPage').addEventListener('click', () => {
-        usersPage = Math.max(1, usersPage - 1);
-        filterUsersTable();
-    });
-    document.getElementById('usersNextPage').addEventListener('click', () => {
-        usersPage++;
-        filterUsersTable();
-    });
+    usersSearch.addEventListener('input', () => { usersPage = 1; filterUsersTable(); });
+    document.getElementById('usersPreviousPage').addEventListener('click', () => { usersPage = Math.max(1, usersPage - 1); filterUsersTable(); });
+    document.getElementById('usersNextPage').addEventListener('click', () => { usersPage++; filterUsersTable(); });
     document.querySelectorAll('#usersTable thead th').forEach((header, index) => {
-        if (index === 9) return;
+        if (index === 7) return;
         header.tabIndex = 0;
         header.setAttribute('role', 'button');
         header.addEventListener('click', () => {
-            if (activeUserSort.column === index) {
-                activeUserSort.direction *= -1;
-            } else {
-                activeUserSort = { column: index, direction: 1 };
-            }
+            activeUserSort = activeUserSort.column === index
+                ? { column: index, direction: activeUserSort.direction * -1 }
+                : { column: index, direction: 1 };
             usersPage = 1;
             filterUsersTable();
         });
         header.addEventListener('keydown', (event) => {
-            if (event.key === 'Enter' || event.key === ' ') {
-                event.preventDefault();
-                header.click();
-            }
+            if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); header.click(); }
         });
     });
     document.querySelectorAll('.user-filter-pill').forEach((button) => {
@@ -3490,14 +2317,15 @@ $reports_list = $conn->query("
             usersPage = 1;
             document.querySelectorAll('.user-filter-pill').forEach((pill) => pill.classList.remove('active'));
             button.classList.add('active');
+            document.querySelectorAll('.user-filter-pill').forEach((pill) => pill.setAttribute('aria-pressed', String(pill === button)));
             filterUsersTable();
         });
     });
     filterUsersTable();
 
-    const activityMetric = document.getElementById('activityMetric');
-    activityMetric.addEventListener('change', () => {
-        const metric = activityMetric.value;
+    /* Activity chart metric switch */
+    document.getElementById('activityMetric').addEventListener('change', (event) => {
+        const metric = event.target.value;
         const columns = document.querySelectorAll('.activity-chart-column');
         let maximum = 1;
         columns.forEach((column) => maximum = Math.max(maximum, Number(column.dataset[metric]) || 0));
@@ -3505,17 +2333,16 @@ $reports_list = $conn->query("
             const value = Number(column.dataset[metric]) || 0;
             column.querySelector('.activity-chart-value').textContent = String(value);
             column.querySelector('.activity-chart-bar').style.height = `${Math.max(4, Math.round((value / maximum) * 100))}%`;
-            column.title = `${column.querySelector('small').textContent}: ${column.dataset.bookings} bookings, ${column.dataset.tickets} tickets`;
         });
     });
 
+    /* Tickets filter */
     function filterTicketTable() {
         const query = document.getElementById('ticketSearch').value.trim().toLowerCase();
         const status = document.getElementById('ticketStatusFilter').value;
         let visible = 0;
         document.querySelectorAll('#ticketsTable tbody tr[data-ticket-search]').forEach((row) => {
-            const matches = row.dataset.ticketSearch.includes(query)
-                && (status === 'all' || row.dataset.ticketStatus === status);
+            const matches = row.dataset.ticketSearch.includes(query) && (status === 'all' || row.dataset.ticketStatus === status);
             row.style.display = matches ? '' : 'none';
             if (matches) visible++;
         });
@@ -3524,6 +2351,29 @@ $reports_list = $conn->query("
     document.getElementById('ticketSearch').addEventListener('input', filterTicketTable);
     document.getElementById('ticketStatusFilter').addEventListener('change', filterTicketTable);
 
+    /* Archive search */
+    const archiveSearch = document.getElementById('archiveSearch');
+    if (archiveSearch) {
+        archiveSearch.addEventListener('input', () => {
+            const query = archiveSearch.value.trim().toLowerCase();
+            let totalVisible = 0;
+            document.querySelectorAll('[data-archive-group]').forEach((group) => {
+                let groupVisible = 0;
+                group.querySelectorAll('tr[data-archive-search]').forEach((row) => {
+                    const matches = row.dataset.archiveSearch.includes(query);
+                    row.style.display = matches ? '' : 'none';
+                    if (matches) groupVisible++;
+                });
+                group.style.display = groupVisible > 0 ? '' : 'none';
+                if (query !== '' && groupVisible > 0) group.open = true;
+                totalVisible += groupVisible;
+            });
+            const empty = document.getElementById('noArchiveMatches');
+            if (empty) empty.style.display = totalVisible === 0 ? 'block' : 'none';
+        });
+    }
+
+    /* Sales report */
     document.getElementById('movieReportSearch').addEventListener('input', () => {
         const query = document.getElementById('movieReportSearch').value.trim().toLowerCase();
         let visible = 0;
@@ -3534,7 +2384,6 @@ $reports_list = $conn->query("
         });
         document.getElementById('noMovieReportMatches').style.display = visible === 0 ? 'block' : 'none';
     });
-
     function exportMovieReport() {
         const table = document.getElementById('movieReportTable');
         const rows = [Array.from(table.querySelectorAll('thead th')).map((cell) => cell.innerText.trim())];
@@ -3546,8 +2395,7 @@ $reports_list = $conn->query("
             const safeValue = /^\s*[=+\-@]/.test(value) ? `'${value}` : value;
             return `"${safeValue.replace(/"/g, '""')}"`;
         }).join(',')).join('\r\n');
-        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
+        const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
         const link = document.createElement('a');
         link.href = url;
         link.download = 'theater-movie-sales-report.csv';
@@ -3557,6 +2405,7 @@ $reports_list = $conn->query("
         window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
+    /* Movies */
     function openEditModal(movie) {
         document.getElementById('edit_id').value = movie.id;
         document.getElementById('edit_title').value = movie.title || '';
@@ -3565,6 +2414,7 @@ $reports_list = $conn->query("
         document.getElementById('edit_price').value = movie.price || 350;
         document.getElementById('edit_rating').value = movie.rating || 4.5;
         document.getElementById('edit_release_date').value = movie.release_date || '';
+        document.getElementById('edit_preorder_start_date').value = movie.preorder_start_date || '';
         document.getElementById('edit_poster').value = movie.poster_image || '';
         document.getElementById('edit_trailer').value = movie.trailer_url || '';
         document.getElementById('edit_status').value = movie.status || 'now_showing';
@@ -3573,15 +2423,39 @@ $reports_list = $conn->query("
         document.getElementById('editMovieModal').style.display = 'flex';
     }
 
-    function filterBookingsTable() {
-        let filter = document.getElementById('bookingSearch').value.toLowerCase();
-        let rows = document.querySelectorAll('#bookingsTable tbody tr');
-        rows.forEach(row => {
-            let text = row.innerText.toLowerCase();
-            row.style.display = text.includes(filter) ? '' : 'none';
+    const preorderDatePicker = document.getElementById('preorderDate');
+    function updatePreorderLinks() {
+        const selectedDate = preorderDatePicker.value;
+        if (!selectedDate) return;
+        document.querySelectorAll('.movie-preorder-link[data-movie-id]').forEach((link) => {
+            const params = new URLSearchParams({
+                movie_id: link.dataset.movieId,
+                mode: 'preorder',
+                date: selectedDate
+            });
+            link.href = `book.php?${params.toString()}`;
         });
     }
+    preorderDatePicker.addEventListener('change', updatePreorderLinks);
+    updatePreorderLinks();
 
+    /* Bookings */
+    function filterBookingsTable() {
+        const filter = document.getElementById('bookingSearch').value.toLowerCase();
+        document.querySelectorAll('#bookingsTable tbody tr').forEach((row) => {
+            row.style.display = row.innerText.toLowerCase().includes(filter) ? '' : 'none';
+        });
+    }
+    function submitBookingStatus(form, select) {
+        const cancelling = form.elements.booking_status.value === 'cancelled' || form.elements.payment_status.value === 'Refunded';
+        if (cancelling && !confirm('Cancel this ticket? Its seats will be released and the ticket moves to the Archive Box.')) {
+            window.location.reload();
+            return;
+        }
+        form.submit();
+    }
+
+    /* Reports */
     function filterReports() {
         const filter = document.getElementById('reportStatusFilter').value;
         const rows = document.querySelectorAll('#reportsTable tbody tr[data-report-status]');
@@ -3591,20 +2465,37 @@ $reports_list = $conn->query("
             row.style.display = matches ? '' : 'none';
             if (matches) visibleCount++;
         });
-        const emptyFilterMessage = document.getElementById('noFilteredReports');
-        emptyFilterMessage.style.display = rows.length > 0 && visibleCount === 0 ? 'block' : 'none';
+        document.getElementById('noFilteredReports').style.display = rows.length > 0 && visibleCount === 0 ? 'block' : 'none';
     }
 
+    /* Screenshot viewer */
     function openScreenshotModal(imageUrl) {
         document.getElementById('modalImageSrc').src = imageUrl;
         document.getElementById('downloadImageBtn').href = imageUrl;
         document.getElementById('screenshotModal').style.display = 'flex';
     }
-
     function closeScreenshotModal() {
         document.getElementById('screenshotModal').style.display = 'none';
         document.getElementById('modalImageSrc').src = '';
     }
+    const profilePreviewModal = document.getElementById('profilePreviewModal');
+    function closeProfilePreview() {
+        profilePreviewModal.style.display = 'none';
+        document.getElementById('profilePreviewImage').src = '';
+    }
+    document.querySelectorAll('.user-avatar-preview').forEach((button) => {
+        button.addEventListener('click', () => {
+            document.getElementById('profilePreviewImage').src = button.dataset.profileSrc;
+            profilePreviewModal.style.display = 'flex';
+        });
+    });
+    document.getElementById('closeProfilePreview').addEventListener('click', closeProfilePreview);
+    profilePreviewModal.addEventListener('click', (event) => {
+        if (event.target === profilePreviewModal) closeProfilePreview();
+    });
+    document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') closeProfilePreview();
+    });
     </script>
 </body>
 </html>

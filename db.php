@@ -234,12 +234,17 @@ $conn->query("CREATE TABLE IF NOT EXISTS users (
     role VARCHAR(30) NOT NULL DEFAULT 'member',
     is_verified TINYINT(1) DEFAULT 1,
     account_status VARCHAR(20) NOT NULL DEFAULT 'active',
+    is_suspended TINYINT(1) NOT NULL DEFAULT 0,
     otp VARCHAR(10) DEFAULT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 
 if (!columnExists($conn, 'users', 'account_status')) {
     $conn->query("ALTER TABLE users ADD COLUMN account_status VARCHAR(20) NOT NULL DEFAULT 'active'");
+}
+if (!columnExists($conn, 'users', 'is_suspended')) {
+    $conn->query("ALTER TABLE users ADD COLUMN is_suspended TINYINT(1) NOT NULL DEFAULT 0");
+    $conn->query("UPDATE users SET is_suspended = (LOWER(TRIM(COALESCE(account_status, 'active'))) = 'suspended')");
 }
 if (!columnExists($conn, 'users', 'role')) {
     $conn->query("ALTER TABLE users ADD COLUMN role VARCHAR(30) NOT NULL DEFAULT 'member'");
@@ -505,6 +510,10 @@ if (!columnExists($conn, 'bookings', 'ticket_code')) {
 if (!columnExists($conn, 'bookings', 'payment_screenshot')) {
     $conn->query("ALTER TABLE bookings ADD COLUMN payment_screenshot VARCHAR(500) DEFAULT NULL");
 }
+if (!columnExists($conn, 'bookings', 'show_date')) {
+    $conn->query("ALTER TABLE bookings ADD COLUMN show_date DATE DEFAULT NULL");
+}
+$conn->query("UPDATE bookings SET show_date = DATE(booking_date) WHERE show_date IS NULL");
 
 // Ensure default rich sample movies exist if database is fresh
 $check_movies = $conn->query("SELECT COUNT(*) as cnt FROM movies");

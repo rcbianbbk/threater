@@ -354,6 +354,9 @@ $current_script = basename($_SERVER['PHP_SELF']);
                 <div style="margin-bottom: 24px;">
                     <label style="display: block; font-size: 12px; color: #bbb; margin-bottom: 6px;">Password</label>
                     <input type="password" name="user_password" required style="width: 100%; padding: 10px 14px; background: #1a1a1a; border: 1px solid rgba(255,255,255,0.15); color: #fff; border-radius: 8px; box-sizing: border-box;">
+                    <div style="margin-top:8px; text-align:right; font-size:12px;">
+                        <a href="forgot_password.php" style="color:#d4af37; font-weight:600;">Forgot password?</a>
+                    </div>
                 </div>
                 <button type="submit" style="width: 100%; background: linear-gradient(135deg, #d4af37, #aa771c); color: #000; border: none; padding: 12px; border-radius: 8px; font-weight: 700; cursor: pointer;">Login</button>
             </form>

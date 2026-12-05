@@ -32,11 +32,30 @@ $theater_now = new DateTimeImmutable('now', $theater_timezone);
 $today = $theater_now->format('Y-m-d');
 $is_upcoming = theaterMovieIsUpcoming($movie, $today);
 $is_archived = theaterMovieIsArchived($movie, $today);
+$release_date = trim((string)($movie['release_date'] ?? ''));
+$default_show_date = $is_upcoming
+    && $release_date !== ''
+    && theaterIsValidReleaseDate($release_date)
+    && $release_date >= $today
+        ? $release_date
+        : $today;
+$show_date_input = $_SERVER['REQUEST_METHOD'] === 'POST'
+    ? ($_POST['show_date'] ?? '')
+    : ($_GET['date'] ?? '');
+$show_date_input = is_string($show_date_input) ? trim($show_date_input) : '';
+$minimum_show_date = $is_upcoming && $release_date !== '' && $release_date >= $today
+    ? $release_date
+    : $today;
+$valid_requested_show_date = $show_date_input !== ''
+    && theaterIsValidReleaseDate($show_date_input)
+    && $show_date_input >= $minimum_show_date;
+$invalid_requested_show_date = $show_date_input !== '' && !$valid_requested_show_date;
+$selected_show_date = $valid_requested_show_date ? $show_date_input : $default_show_date;
 $all_showtimes = array_values(array_filter(array_map('trim', explode(',', $movie['show_times'] ?: '10:30 AM, 02:00 PM, 05:30 PM, 08:45 PM'))));
 $available_times = $all_showtimes;
 $valid_today_showtime_found = false;
 $all_today_showtimes_passed = true;
-if (!$is_upcoming && !$is_archived) {
+if ($selected_show_date === $today && !$is_archived) {
     $available_times = [];
     foreach ($all_showtimes as $showtime) {
         $showtime_passed = theaterShowtimeHasPassed($showtime, $theater_now);
@@ -52,7 +71,10 @@ if (!$is_upcoming && !$is_archived) {
         }
     }
 }
-$today_screenings_expired = !$is_upcoming && !$is_archived && $valid_today_showtime_found && $all_today_showtimes_passed;
+$today_screenings_expired = $selected_show_date === $today
+    && !$is_archived
+    && $valid_today_showtime_found
+    && $all_today_showtimes_passed;
 
 if ($is_archived || $today_screenings_expired) {
     http_response_code($is_archived ? 410 : 409);
@@ -106,9 +128,15 @@ if ($history_stmt) {
     }
 }
 
-$submitted_showtime = trim((string)($_POST['show_time'] ?? ''));
+$submitted_showtime = is_string($_POST['show_time'] ?? null) ? trim($_POST['show_time']) : '';
 $invalid_submitted_showtime = isset($_POST['confirm_booking']) && !in_array($submitted_showtime, $available_times, true);
-$selected_showtime = $_POST['show_time'] ?? $_GET['show_time'] ?? ($available_times[0] ?? '05:30 PM');
+$invalid_submitted_show_date = isset($_POST['confirm_booking'])
+    && ($show_date_input === '' || !$valid_requested_show_date);
+$selected_showtime_input = $_POST['show_time'] ?? $_GET['show_time'] ?? '';
+$selected_showtime = is_string($selected_showtime_input) ? $selected_showtime_input : '';
+if ($selected_showtime === '') {
+    $selected_showtime = $available_times[0] ?? '05:30 PM';
+}
 
 if (!in_array($selected_showtime, $available_times, true)) {
     $selected_showtime = $available_times[0] ?? '05:30 PM';
@@ -116,8 +144,8 @@ if (!in_array($selected_showtime, $available_times, true)) {
 
 // Booked Seats for this movie & showtime (Hall occupancy check)
 $booked_seats = [];
-$stmt_seats = $conn->prepare("SELECT seat_number FROM bookings WHERE movie_id = ? AND show_time = ? AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled') AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')");
-$stmt_seats->bind_param("is", $movie_id, $selected_showtime);
+$stmt_seats = $conn->prepare("SELECT seat_number FROM bookings WHERE movie_id = ? AND COALESCE(show_date, DATE(booking_date)) = ? AND show_time = ? AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled') AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')");
+$stmt_seats->bind_param("iss", $movie_id, $selected_show_date, $selected_showtime);
 $stmt_seats->execute();
 $res = $stmt_seats->get_result();
 
@@ -134,16 +162,20 @@ if ($res) {
 }
 
 $msg = "";
-$err = $invalid_submitted_showtime ? "That showtime has already passed. Please select a remaining screening." : "";
+$err = $invalid_requested_show_date
+    ? 'Choose a valid screening date that is available for this movie.'
+    : ($invalid_submitted_show_date
+        ? 'Choose a valid screening date before booking.'
+        : ($invalid_submitted_showtime ? "That showtime has already passed. Please select a remaining screening." : ""));
 $confirmed_booking_id = null;
 
 // VIP Extra Charge per seat
 $vip_extra_fee = 150.00;
 
 // Handle Booking Form Submission
-if (isset($_POST['confirm_booking']) && !$invalid_submitted_showtime) {
-    $selected_seats_raw = trim($_POST['selected_seats'] ?? '');
-    $selected_showtime = trim($_POST['show_time'] ?? $available_times[0]);
+if (isset($_POST['confirm_booking']) && !$invalid_submitted_showtime && !$invalid_submitted_show_date) {
+    $selected_seats_raw = is_string($_POST['selected_seats'] ?? null) ? trim($_POST['selected_seats']) : '';
+    $selected_showtime = $submitted_showtime;
     $payment_method = trim($_POST['payment_method'] ?? 'eSewa');
     
     $seat_array = array_filter(array_map('trim', explode(',', $selected_seats_raw)));
@@ -210,8 +242,8 @@ if (isset($_POST['confirm_booking']) && !$invalid_submitted_showtime) {
     } elseif ($err === "") {
         // Re-verify booked seats securely in hall
         $fresh_booked_seats = [];
-        $stmt_check = $conn->prepare("SELECT seat_number FROM bookings WHERE movie_id = ? AND show_time = ? AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled') AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')");
-        $stmt_check->bind_param("is", $movie_id, $selected_showtime);
+        $stmt_check = $conn->prepare("SELECT seat_number FROM bookings WHERE movie_id = ? AND COALESCE(show_date, DATE(booking_date)) = ? AND show_time = ? AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled') AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')");
+        $stmt_check->bind_param("iss", $movie_id, $selected_show_date, $selected_showtime);
         $stmt_check->execute();
         $check_res = $stmt_check->get_result();
         if ($check_res) {
@@ -238,8 +270,8 @@ if (isset($_POST['confirm_booking']) && !$invalid_submitted_showtime) {
             $ticket_code = 'CW-' . strtoupper(substr(md5(uniqid(rand(), true)), 0, 8));
             $pay_status = ($total_amount <= 0) ? 'Verified' : 'Pending';
 
-            $stmt = $conn->prepare("INSERT INTO bookings (user_id, movie_id, seat_number, show_time, total_amount, payment_method, payment_status, transaction_id, ticket_code) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
-            $stmt->bind_param("iissdssss", $user_id, $movie_id, $joined_seats, $selected_showtime, $total_amount, $payment_method, $pay_status, $screenshot_path, $ticket_code);
+            $stmt = $conn->prepare("INSERT INTO bookings (user_id, movie_id, seat_number, show_time, show_date, total_amount, payment_method, payment_status, transaction_id, ticket_code) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+            $stmt->bind_param("iisssdssss", $user_id, $movie_id, $joined_seats, $selected_showtime, $selected_show_date, $total_amount, $payment_method, $pay_status, $screenshot_path, $ticket_code);
 
             if ($stmt->execute()) {
                 $confirmed_booking_id = $conn->insert_id;
@@ -576,7 +608,7 @@ body::before {
                     </h4>
                     <div style="display: flex; flex-wrap: wrap; gap: 10px;">
                         <?php foreach($available_times as $time): ?>
-                            <a href="book.php?movie_id=<?= $movie_id ?>&show_time=<?= urlencode($time) ?>" class="time-chip <?= ($selected_showtime == $time) ? 'active' : '' ?>">
+                            <a href="book.php?movie_id=<?= $movie_id ?>&show_time=<?= urlencode($time) ?>&date=<?= urlencode($selected_show_date) ?>" class="time-chip <?= ($selected_showtime == $time) ? 'active' : '' ?>">
                                 <i class="fa-solid fa-sun" style="font-size: 11px; margin-right: 4px;"></i> <?= htmlspecialchars($time) ?>
                             </a>
                         <?php endforeach; ?>
@@ -668,6 +700,10 @@ body::before {
                             <span id="summarySeatsDisplay" style="color:var(--accent); font-weight:700;">None Selected</span>
                         </div>
                         <div style="display:flex; justify-content:space-between; margin-bottom:8px;">
+                            <span style="color:var(--text-muted);">Screening Date:</span>
+                            <span style="color:#fff;"><?= htmlspecialchars(date('M d, Y', strtotime($selected_show_date)), ENT_QUOTES, 'UTF-8') ?></span>
+                        </div>
+                        <div style="display:flex; justify-content:space-between; margin-bottom:8px;">
                             <span style="color:var(--text-muted);">Showtime:</span>
                             <span style="color:#fff;"><?= htmlspecialchars($selected_showtime) ?></span>
                         </div>
@@ -683,6 +719,7 @@ body::before {
                     <form method="POST" id="bookingForm" enctype="multipart/form-data" onsubmit="return validateBooking();">
                         <input type="hidden" name="selected_seats" id="selected_seats_input">
                         <input type="hidden" name="show_time" value="<?= htmlspecialchars($selected_showtime) ?>">
+                        <input type="hidden" name="show_date" value="<?= htmlspecialchars($selected_show_date, ENT_QUOTES, 'UTF-8') ?>">
                         <input type="hidden" name="payment_method" id="payment_method_input" value="eSewa">
 
                         <!-- Payment Box -->

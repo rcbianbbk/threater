@@ -7,6 +7,9 @@ $error_messages = [
     'account_unavailable' => 'This account is no longer available. Please contact the theater administrator.',
 ];
 $error = $error_messages[$_GET['error'] ?? ''] ?? '';
+$success = (($_GET['reset'] ?? '') === 'success')
+    ? 'Your password has been updated. Sign in with your new password.'
+    : '';
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $email = trim($_POST['email'] ?? '');
     $password = $_POST['password'] ?? '';
@@ -79,6 +82,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         .btn-submit { width: 100%; background: linear-gradient(135deg, #d4af37, #aa8c2c); color: #000; border: none; padding: 14px; border-radius: 10px; font-weight: 700; font-size: 15px; cursor: pointer; transition: 0.3s; margin-top: 10px; box-shadow: 0 4px 15px rgba(212,175,55,0.3); }
         .btn-submit:hover { opacity: 0.9; transform: translateY(-1px); }
         .error-msg { background: rgba(229,9,20,0.15); border: 1px solid rgba(229,9,20,0.3); color: #ff5252; padding: 10px; border-radius: 8px; font-size: 13px; text-align: center; margin-bottom: 20px; }
+        .success-msg { background: rgba(16,185,129,0.12); border: 1px solid rgba(16,185,129,0.3); color: #6ee7b7; padding: 10px; border-radius: 8px; font-size: 13px; text-align: center; margin-bottom: 20px; }
         .back-link { text-align: center; margin-top: 20px; font-size: 13px; color: #888; }
         .back-link a { color: #d4af37; text-decoration: none; font-weight: 600; }
         .back-link a:hover { text-decoration: underline; }
@@ -101,6 +105,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         <?php if (!empty($error)): ?>
             <div class="error-msg"><i class="fa-solid fa-circle-exclamation"></i> <?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?></div>
         <?php endif; ?>
+        <?php if ($success !== ''): ?>
+            <div class="success-msg" role="status"><i class="fa-solid fa-circle-check"></i> <?= htmlspecialchars($success, ENT_QUOTES, 'UTF-8') ?></div>
+        <?php endif; ?>
 
         <form action="login.php" method="POST">
             <div class="form-group">
@@ -111,6 +118,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             <div class="form-group">
                 <label>Password</label>
                 <input type="password" name="password" required placeholder="••••••••">
+                <div style="margin-top:8px; text-align:right; font-size:12px;">
+                    <a href="forgot_password.php" style="color:#d4af37; text-decoration:none; font-weight:600;">Forgot password?</a>
+                </div>
             </div>
 
             <button type="submit" class="btn-submit">Login to Account</button>
