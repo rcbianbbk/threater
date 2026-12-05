@@ -12,10 +12,10 @@
                 </p>
                 <div style="display: flex; gap: 12px;">
                     <a href="https://www.facebook.com/rcbian.bbk18" target="_blank" class="btn btn-outline btn-sm" style="width:36px; height:36px; padding:0; display:flex; align-items:center; justify-content:center;" title="Facebook"><i class="fa-brands fa-facebook-f"></i></a>
-                    <a href="https://www.instagram.com/rcbian.bbk/" target="_blank" class="btn btn-outline btn-sm" style="width:36px; height:36px; padding:0; display:flex; align-items:center; justify-content:center;" title="Instagram (Bibek)"><i class="fa-brands fa-instagram"></i></a>
+                    <a href="https://www.instagram.com/rcbian.bbkk/" target="_blank" class="btn btn-outline btn-sm" style="width:36px; height:36px; padding:0; display:flex; align-items:center; justify-content:center;" title="Instagram (Bibek)"><i class="fa-brands fa-instagram"></i></a>
                     <a href="https://www.instagram.com/sameerthapa403/" target="_blank" class="btn btn-outline btn-sm" style="width:36px; height:36px; padding:0; display:flex; align-items:center; justify-content:center;" title="Instagram (Sameer)"><i class="fa-brands fa-instagram"></i></a>
                     <a href="https://x.com/rcbianbbk" target="_blank" class="btn btn-outline btn-sm" style="width:36px; height:36px; padding:0; display:flex; align-items:center; justify-content:center;" title="Twitter/X"><i class="fa-brands fa-x-twitter"></i></a>
-                    <a href="https://www.youtube.com/@rcbian_bbk" target="_blank" class="btn btn-outline btn-sm" style="width:36px; height:36px; padding:0; display:flex; align-items:center; justify-content:center;" title="YouTube"><i class="fa-brands fa-youtube"></i></a>
+                    <a href="https://www.youtube.com/@yt" target="_blank" class="btn btn-outline btn-sm" style="width:36px; height:36px; padding:0; display:flex; align-items:center; justify-content:center;" title="YouTube"><i class="fa-brands fa-youtube"></i></a>
                     <a href="https://github.com/rcbianbbk" target="_blank" class="btn btn-outline btn-sm" style="width:36px; height:36px; padding:0; display:flex; align-items:center; justify-content:center;" title="GitHub"><i class="fa-brands fa-github"></i></a>
                 </div>
             </div>
