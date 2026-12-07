@@ -20,7 +20,16 @@ $movie_sections = [
     'previous' => [],
 ];
 
-$all_movies_result = $conn->query("SELECT * FROM movies ORDER BY id DESC");
+$all_movies_result = $conn->query("SELECT m.*,
+    COALESCE(r.average_rating, m.rating, 4.5) AS display_rating,
+    COALESCE(r.rating_count, 0) AS rating_count
+    FROM movies m
+    LEFT JOIN (
+        SELECT movie_id, AVG(rating) AS average_rating, COUNT(*) AS rating_count
+        FROM movie_ratings
+        GROUP BY movie_id
+    ) r ON r.movie_id = m.id
+    ORDER BY m.id DESC");
 if ($all_movies_result) {
     while ($movie = $all_movies_result->fetch_assoc()) {
         $today_showtimes_passed = false;
@@ -58,9 +67,8 @@ $featured_is_coming_soon = $featured_movie && $featured_movie['_display_group'] 
 $featured_is_previous = $featured_movie && $featured_movie['_display_group'] === 'previous';
 $featured_is_today_expired = $featured_movie && !empty($featured_movie['_today_showtimes_passed']);
 $featured_trailer_url = trim((string)($featured_movie['trailer_url'] ?? ''));
-if ($featured_trailer_url === '' && $featured_movie) {
-    $featured_trailer_url = 'https://www.youtube.com/results?search_query=' . rawurlencode($featured_movie['title'] . ' official trailer');
-}
+$featured_trailer_video_id = theaterYouTubeVideoId($featured_trailer_url);
+$featured_rating = max(0, min(5, (float)($featured_movie['display_rating'] ?? 4.5)));
 $featured_release_label = '';
 if (!empty($featured_movie['release_date'])) {
     $featured_release_timestamp = strtotime($featured_movie['release_date']);
@@ -115,8 +123,9 @@ if ($featured_movie) {
                 <?php elseif ($featured_is_previous && $featured_release_label): ?>
                     <span class="hero-release-badge"><i class="fa-regular fa-calendar"></i> Released <?= htmlspecialchars($featured_release_label) ?></span>
                 <?php endif; ?>
-                <span style="background: rgba(0,0,0,0.7); color: #ffd700; border: 1px solid rgba(255,215,0,0.3); padding: 6px 12px; font-size: 13px; border-radius: 20px; font-weight: 600;">
-                    <i class="fa-solid fa-star"></i> <?= number_format((float)($featured_movie['rating'] ?: 4.8), 1) ?> / 10
+                <span class="movie-rating-badge">
+                    <span class="movie-rating-stars"><?= theaterRatingStarsHtml($featured_rating) ?></span>
+                    <span><?= number_format($featured_rating, 1) ?>/5 · <?= (int)($featured_movie['rating_count'] ?? 0) ?> ratings</span>
                 </span>
             </div>
 
@@ -144,9 +153,13 @@ if ($featured_movie) {
                     <?php else: ?>
                         <span class="movie-expired-label"><i class="fa-solid fa-ban"></i> Booking unavailable</span>
                     <?php endif; ?>
-                    <button type="button" data-trailer-title="<?= htmlspecialchars($featured_movie['title'], ENT_QUOTES, 'UTF-8') ?>" data-trailer-url="<?= htmlspecialchars($featured_trailer_url, ENT_QUOTES, 'UTF-8') ?>" class="btn btn-outline btn-lg" style="backdrop-filter: blur(10px); background: rgba(255,255,255,0.08); color: #fff; border: 1px solid rgba(255,255,255,0.2); padding: 12px 24px; border-radius: 8px; cursor: pointer;">
-                        <i class="fa-solid fa-play" style="color: #e50914;"></i> Watch Trailer
-                    </button>
+                    <?php if ($featured_trailer_video_id !== ''): ?>
+                        <button type="button" data-trailer-title="<?= htmlspecialchars($featured_movie['title'], ENT_QUOTES, 'UTF-8') ?>" data-trailer-url="<?= htmlspecialchars($featured_trailer_url, ENT_QUOTES, 'UTF-8') ?>" class="btn btn-outline btn-lg" style="backdrop-filter: blur(10px); background: rgba(255,255,255,0.08); color: #fff; border: 1px solid rgba(255,255,255,0.2); padding: 12px 24px; border-radius: 8px; cursor: pointer;">
+                            <i class="fa-solid fa-play" style="color: #e50914;"></i> Watch Trailer
+                        </button>
+                    <?php else: ?>
+                        <span class="movie-trailer-coming">Trailer Coming Soon</span>
+                    <?php endif; ?>
                 </div>
             </div>
         </div>
@@ -214,7 +227,7 @@ if ($featured_movie) {
                                     break;
                                 }
                             }
-                            $rating = !empty($m['rating']) ? (float)$m['rating'] : 4.5;
+                            $rating = max(0, min(5, (float)($m['display_rating'] ?? 4.5)));
                             $primary_genre = trim(explode('/', str_replace(',', '/', (string)$m['genre']))[0]);
                             $release_label = '';
                             if (!empty($m['release_date'])) {
@@ -224,9 +237,7 @@ if ($featured_movie) {
                                 }
                             }
                             $trailer_url = trim((string)($m['trailer_url'] ?? ''));
-                            if ($trailer_url === '') {
-                                $trailer_url = 'https://www.youtube.com/results?search_query=' . rawurlencode($m['title'] . ' official trailer');
-                            }
+                            $trailer_video_id = theaterYouTubeVideoId($trailer_url);
                         ?>
                             <div class="movie-card" data-title="<?= htmlspecialchars(strtolower((string)$m['title']), ENT_QUOTES, 'UTF-8') ?>" data-genre="<?= htmlspecialchars(strtolower((string)$m['genre']), ENT_QUOTES, 'UTF-8') ?>" style="background:#141414; border:1px solid rgba(255,255,255,0.1); border-radius:12px; overflow:hidden; display:flex; flex-direction:column;">
                                 <div class="movie-poster-wrap" style="position:relative; height:360px; overflow:hidden;">
@@ -235,7 +246,11 @@ if ($featured_movie) {
                                         <span class="movie-status-badge <?= $is_coming_soon || $is_previous ? 'coming-soon' : '' ?>" style="background:<?= $is_previous ? 'rgba(100,116,139,0.95)' : ($is_coming_soon ? 'rgba(245,158,11,0.95)' : 'rgba(229,9,20,0.9)') ?>; color:#fff; padding:4px 10px; font-size:10px; font-weight:bold; border-radius:4px;">
                                             <?= $is_previous ? ($is_today_expired ? "TODAY'S SHOWS ENDED" : 'PREVIOUS MOVIE') : ($is_coming_soon ? 'COMING SOON' : 'NOW SHOWING') ?>
                                         </span>
-                                        <span style="background:rgba(0,0,0,0.8); color:#ffd700; padding:4px 8px; font-size:11px; font-weight:bold; border-radius:4px;"><i class="fa-solid fa-star"></i> <?= number_format($rating, 1) ?></span>
+                                        <span class="movie-rating-badge movie-card-rating">
+                                            <span class="movie-rating-stars"><?= theaterRatingStarsHtml($rating) ?></span>
+                                            <span><?= number_format($rating, 1) ?>/5</span>
+                                            <small><?= (int)($m['rating_count'] ?? 0) ?> ratings</small>
+                                        </span>
                                     </div>
                                     <?php if ($is_coming_soon): ?>
                                         <div class="movie-preorder-ribbon">
@@ -265,9 +280,16 @@ if ($featured_movie) {
                                             <small style="color:#e50914; font-size:11px;">Rs.</small> <?= number_format((float)$m['price'], 2) ?>
                                         </div>
                                         <div style="display:flex; gap:6px;">
-                                            <button type="button" data-trailer-title="<?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>" data-trailer-url="<?= htmlspecialchars($trailer_url, ENT_QUOTES, 'UTF-8') ?>" style="background:#1f1f1f; border:1px solid rgba(255,255,255,0.2); color:#fff; padding:6px 10px; border-radius:6px; cursor:pointer;" title="Watch Trailer" aria-label="Watch trailer for <?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>">
-                                                <i class="fa-solid fa-play" style="color:#e50914;"></i>
-                                            </button>
+                                            <?php if ($trailer_video_id !== ''): ?>
+                                                <button type="button" data-trailer-title="<?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>" data-trailer-url="<?= htmlspecialchars($trailer_url, ENT_QUOTES, 'UTF-8') ?>" class="movie-trailer-button" title="Watch Trailer" aria-label="Watch trailer for <?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>">
+                                                    <i class="fa-solid fa-play" style="color:#e50914;"></i>
+                                                </button>
+                                            <?php else: ?>
+                                                <span class="movie-trailer-coming">Trailer Coming Soon</span>
+                                            <?php endif; ?>
+                                            <a href="rate_movie.php?movie_id=<?= (int)$m['id'] ?>" class="movie-review-link" aria-label="Rate <?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>">
+                                                <i class="fa-regular fa-star"></i> Rate
+                                            </a>
                                             <?php if (!$is_previous): ?>
                                                 <a href="book.php?movie_id=<?= (int)$m['id'] ?>" onclick="handleBooking(event, this.href)" style="background:#e50914; color:#fff; padding:6px 12px; border-radius:6px; text-decoration:none; font-size:12px; font-weight:600;">
                                                     <i class="fa-solid fa-ticket"></i> <?= $is_coming_soon ? 'Pre-Order' : 'Book' ?>
@@ -323,12 +345,10 @@ if ($featured_movie) {
         <p style="color:#94a3b8; font-size:14px; margin:0 0 25px 0; line-height:1.5;">Please sign in to your client account or create a new account to book tickets.</p>
         
         <div style="display:flex; gap:12px; flex-direction: column;">
-            <button onclick="openClientLoginModal()" style="background:#e50914; color:#fff; border:none; padding:12px; border-radius:12px; font-weight:700; font-size:14px; display:block; width:100%; cursor:pointer;">
-                <i class="fa-solid fa-right-to-bracket"></i> Sign In to Client Portal
-            </button>
-            <a href="register.php" style="background:rgba(255,255,255,0.08); border:1px solid rgba(255,255,255,0.15); color:#fff; text-decoration:none; padding:12px; border-radius:12px; font-weight:600; font-size:14px; display:block;">
-                <i class="fa-solid fa-user-plus"></i> Create Client Account
+            <a id="loginPromptLoginLink" href="user_login.php" style="background:#e50914; color:#fff; border:none; padding:12px; border-radius:12px; font-weight:700; font-size:14px; display:block; width:100%; cursor:pointer;">
+                <i class="fa-solid fa-right-to-bracket"></i> Login
             </a>
+            <p style="color:#94a3b8; font-size:13px; margin:0;">Don't have an account? <a href="signup.php" style="color:#ffd700; font-weight:700;">Sign Up</a></p>
             <button onclick="closeLoginPrompt()" style="background:transparent; border:none; color:#888; font-size:13px; cursor:pointer; margin-top:5px;">
                 Cancel / Close
             </button>
@@ -364,6 +384,7 @@ if ($featured_movie) {
         </div>
 
         <form action="login_process.php" method="POST">
+            <input type="hidden" name="redirect" id="clientLoginRedirect" value="index.php">
             <div style="margin-bottom:18px;">
                 <label style="display:block; font-size:13px; color:#aaa; margin-bottom:6px; font-weight:500;">Email Address</label>
                 <input type="email" name="email" required placeholder="bibek@gmail.com" style="width:100%; padding:12px 16px; background:#1f1f1f; border:1px solid rgba(255,255,255,0.1); color:#fff; border-radius:8px; outline:none; font-size:14px;">
@@ -378,6 +399,7 @@ if ($featured_movie) {
                 Login
             </button>
         </form>
+        <p style="margin:16px 0 0; color:#aaa; text-align:center; font-size:13px;">Don't have an account? <a href="signup.php" style="color:#ffd700; font-weight:700;">Sign Up</a></p>
     </div>
 </div>
 
@@ -390,6 +412,8 @@ function handleBooking(event, targetUrl) {
     pendingBookingUrl = targetUrl;
 
     if (!isLoggedIn) {
+        document.getElementById('loginPromptLoginLink').href = 'user_login.php?redirect=' + encodeURIComponent(targetUrl);
+        document.getElementById('clientLoginRedirect').value = targetUrl;
         document.getElementById('loginPromptModal').style.display = 'flex';
         return false;
     }

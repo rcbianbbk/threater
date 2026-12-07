@@ -1,9 +1,11 @@
 <?php
+require_once __DIR__ . '/includes/session.php';
+theaterConfigureSession();
 session_start();
 include 'db.php';
 
 // If already logged in, redirect to dashboard
-if (isset($_SESSION['admin_logged']) && $_SESSION['admin_logged'] === true) {
+if (theaterIsAdminSession()) {
     header("Location: dashboard.php");
     exit();
 }

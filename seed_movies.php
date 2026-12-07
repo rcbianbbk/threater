@@ -2,7 +2,6 @@
 include __DIR__ . '/db.php';
 
 $default_show_times = '11:00 AM, 02:30 PM, 06:00 PM, 09:00 PM';
-// Use a YouTube trailer search link until a direct video URL is available.
 $movies = [
     [
         'title' => 'Ramayana',
@@ -11,7 +10,7 @@ $movies = [
         'duration' => 195,
         'release_date' => '2026-11-05',
         'description' => 'A sweeping mythological epic retelling the journey of Rama.',
-        'rating' => 8.7,
+        'rating' => 4.4,
         'price' => 450.00,
         'poster_url' => 'https://images.unsplash.com/photo-1500530855697-b586d89ba3ee?w=600',
         'trailer_url' => null,
@@ -24,7 +23,7 @@ $movies = [
         'duration' => 154,
         'release_date' => '2026-11-12',
         'description' => 'A Nepali romance about family, connection, and belonging.',
-        'rating' => 7.8,
+        'rating' => 3.9,
         'price' => 350.00,
         'poster_url' => 'https://images.unsplash.com/photo-1516589178581-6cd7833ae3b2?w=600',
         'trailer_url' => null,
@@ -37,7 +36,7 @@ $movies = [
         'duration' => 150,
         'release_date' => '2024-10-03',
         'description' => 'A Nepali comedy-drama bringing familiar characters into a new story.',
-        'rating' => 7.0,
+        'rating' => 3.5,
         'price' => 350.00,
         'poster_url' => 'https://images.unsplash.com/photo-1524985069026-dd778a71c7b4?w=600',
         'trailer_url' => null,
@@ -50,7 +49,7 @@ $movies = [
         'duration' => 145,
         'release_date' => '2024-10-10',
         'description' => 'An action drama rooted in village life and family ties.',
-        'rating' => 7.2,
+        'rating' => 3.6,
         'price' => 350.00,
         'poster_url' => 'https://images.unsplash.com/photo-1500534623283-312aade485b7?w=600',
         'trailer_url' => null,
@@ -63,7 +62,7 @@ $movies = [
         'duration' => 138,
         'release_date' => '2024-10-31',
         'description' => 'A heartfelt family drama celebrating music and Nepali culture.',
-        'rating' => 8.5,
+        'rating' => 4.3,
         'price' => 350.00,
         'poster_url' => 'https://images.unsplash.com/photo-1470252649378-9c29740c9fa8?w=600',
         'trailer_url' => null,
@@ -76,7 +75,7 @@ $movies = [
         'duration' => 200,
         'release_date' => '2024-12-05',
         'description' => 'A high-stakes action drama about power, ambition, and a smuggling empire.',
-        'rating' => 7.8,
+        'rating' => 3.9,
         'price' => 400.00,
         'poster_url' => 'https://images.unsplash.com/photo-1519608487953-e999c86e7455?w=600',
         'trailer_url' => null,
@@ -89,7 +88,7 @@ $movies = [
         'duration' => 144,
         'release_date' => '2024-11-01',
         'description' => 'An action-packed police drama with a team of heroes facing a powerful adversary.',
-        'rating' => 6.5,
+        'rating' => 3.3,
         'price' => 400.00,
         'poster_url' => 'https://images.unsplash.com/photo-1485846234645-a62644f84728?w=600',
         'trailer_url' => null,
@@ -102,7 +101,7 @@ $movies = [
         'duration' => 158,
         'release_date' => '2024-11-01',
         'description' => 'A supernatural comedy returns with mysteries inside a haunted mansion.',
-        'rating' => 6.8,
+        'rating' => 3.4,
         'price' => 350.00,
         'poster_url' => 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=600',
         'trailer_url' => null,
@@ -115,7 +114,7 @@ $movies = [
         'duration' => 150,
         'release_date' => '2026-12-18',
         'description' => 'Earth heroes unite against a new threat to the multiverse.',
-        'rating' => 8.0,
+        'rating' => 4.0,
         'price' => 500.00,
         'poster_url' => 'https://images.unsplash.com/photo-1536440136628-849c177e76a1?w=600',
         'trailer_url' => null,
@@ -128,7 +127,7 @@ $movies = [
         'duration' => 165,
         'release_date' => '2026-12-18',
         'description' => 'The next chapter of a sweeping science-fiction saga on Arrakis.',
-        'rating' => 8.2,
+        'rating' => 4.1,
         'price' => 500.00,
         'poster_url' => 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=600',
         'trailer_url' => null,
@@ -141,7 +140,7 @@ $movies = [
         'duration' => 100,
         'release_date' => '2024-11-27',
         'description' => 'Moana and Maui set sail on a new voyage across the ocean.',
-        'rating' => 7.0,
+        'rating' => 3.5,
         'price' => 350.00,
         'poster_url' => 'https://images.unsplash.com/photo-1473116763249-2faaef81ccda?w=600',
         'trailer_url' => null,
@@ -154,7 +153,7 @@ $movies = [
         'duration' => 118,
         'release_date' => '2024-12-20',
         'description' => 'A journey through the origins and early life of Mufasa.',
-        'rating' => 7.5,
+        'rating' => 3.8,
         'price' => 350.00,
         'poster_url' => 'https://images.unsplash.com/photo-1546182990-dffeafbe841d?w=600',
         'trailer_url' => null,
@@ -167,7 +166,7 @@ $movies = [
         'duration' => 100,
         'release_date' => '2026-12-23',
         'description' => 'Red, Chuck, and the flock return for another animated adventure.',
-        'rating' => 7.0,
+        'rating' => 3.5,
         'price' => 350.00,
         'poster_url' => 'https://images.unsplash.com/photo-1635805737707-575885ab0820?w=600',
         'trailer_url' => null,
@@ -180,20 +179,13 @@ $movies = [
         'duration' => 125,
         'release_date' => '2026-12-25',
         'description' => 'A new game draws its players into an unpredictable world.',
-        'rating' => 7.2,
+        'rating' => 3.6,
         'price' => 400.00,
         'poster_url' => 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=600',
         'trailer_url' => null,
         'status' => 'coming_soon',
     ],
 ];
-
-foreach ($movies as &$movie) {
-    if (empty($movie['trailer_url'])) {
-        $movie['trailer_url'] = 'https://www.youtube.com/results?search_query=' . rawurlencode($movie['title'] . ' official trailer');
-    }
-}
-unset($movie);
 
 $find_stmt = $conn->prepare('SELECT id FROM movies WHERE title = ? LIMIT 1');
 $insert_stmt = $conn->prepare(

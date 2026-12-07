@@ -17,7 +17,10 @@ if (!isset($_SESSION['user_id'])) {
 
 $user_id = intval($_SESSION['user_id']);
 $movie_id = intval($_GET['movie_id'] ?? 0);
-$movie_stmt = $conn->prepare("SELECT * FROM movies WHERE id = ?");
+$movie_stmt = $conn->prepare("SELECT m.*,
+    COALESCE((SELECT AVG(r.rating) FROM movie_ratings r WHERE r.movie_id = m.id), m.rating, 4.5) AS display_rating,
+    (SELECT COUNT(*) FROM movie_ratings r WHERE r.movie_id = m.id) AS rating_count
+    FROM movies m WHERE m.id = ?");
 $movie_stmt->bind_param("i", $movie_id);
 $movie_stmt->execute();
 $movie = $movie_stmt->get_result()->fetch_assoc();
@@ -26,6 +29,7 @@ if (!$movie) {
     header("Location: index.php");
     exit();
 }
+$movie_trailer_video_id = theaterYouTubeVideoId((string)($movie['trailer_url'] ?? ''));
 
 $theater_timezone = new DateTimeZone('Asia/Kathmandu');
 $theater_now = new DateTimeImmutable('now', $theater_timezone);
@@ -593,9 +597,22 @@ body::before {
                     <div class="booking-movie-copy">
                         <span class="badge-status" style="font-size: 11px; padding: 2px 8px; margin-bottom: 6px; display: inline-block;">Screen 1 • Laser 4K</span>
                         <h2 style="font-size: 22px; margin-bottom: 4px;"><?= htmlspecialchars($movie['title']) ?></h2>
-                        <p style="color: var(--text-muted); font-size: 13px;">
-                            <?= htmlspecialchars($movie['genre']) ?> • <?= $movie['duration'] ?> Mins • <span style="color: #fbbf24;"><i class="fa-solid fa-star"></i> <?= $movie['rating'] ?: 4.5 ?></span>
+                        <p style="color: var(--text-muted); font-size: 13px; margin-bottom: 6px;">
+                            <?= htmlspecialchars($movie['genre']) ?> • <?= $movie['duration'] ?> Mins
                         </p>
+                        <div class="rating-summary">
+                            <span class="movie-rating-stars"><?= theaterRatingStarsHtml(max(0, min(5, (float)$movie['display_rating']))) ?></span>
+                            <strong><?= number_format(max(0, min(5, (float)$movie['display_rating'])), 1) ?>/5</strong>
+                            <span><?= (int)$movie['rating_count'] ?> ratings</span>
+                            <a class="movie-review-link" href="rate_movie.php?movie_id=<?= (int)$movie_id ?>">Rate</a>
+                        </div>
+                        <?php if ($movie_trailer_video_id !== ''): ?>
+                            <button type="button" class="movie-trailer-button" data-movie-trailer-id="<?= htmlspecialchars($movie_trailer_video_id, ENT_QUOTES, 'UTF-8') ?>" data-movie-trailer-title="<?= htmlspecialchars($movie['title'], ENT_QUOTES, 'UTF-8') ?>" aria-label="Watch trailer for <?= htmlspecialchars($movie['title'], ENT_QUOTES, 'UTF-8') ?>" style="margin-top:8px;">
+                                <i class="fa-solid fa-play" style="color:#e50914;"></i> Watch Trailer
+                            </button>
+                        <?php else: ?>
+                            <span class="movie-trailer-coming" style="margin-top:8px;">Trailer Coming Soon</span>
+                        <?php endif; ?>
                         <?php if ($is_upcoming): ?>
                             <p class="booking-preorder-note"><i class="fa-solid fa-calendar-check"></i> PRE-ORDER<?= $release_date_label ? ' · Releases ' . htmlspecialchars($release_date_label) : ' · Coming Soon' ?></p>
                         <?php endif; ?>
@@ -762,7 +779,44 @@ body::before {
 
 </main>
 
+<div id="bookingTrailerModal" class="booking-trailer-modal" role="dialog" aria-modal="true" aria-labelledby="bookingTrailerTitle" aria-hidden="true">
+    <div class="booking-trailer-dialog">
+        <div class="booking-trailer-heading">
+            <h2 id="bookingTrailerTitle"></h2>
+            <button type="button" id="closeBookingTrailer" aria-label="Close trailer"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="booking-trailer-frame">
+            <iframe id="bookingTrailerFrame" src="" title="Movie trailer" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>
+        </div>
+    </div>
+</div>
+
 <script>
+document.querySelectorAll('[data-movie-trailer-id]').forEach((button) => {
+    button.addEventListener('click', () => {
+        const videoId = button.dataset.movieTrailerId;
+        if (!/^[A-Za-z0-9_-]{11}$/.test(videoId || '')) return;
+        const modal = document.getElementById('bookingTrailerModal');
+        document.getElementById('bookingTrailerTitle').textContent = button.dataset.movieTrailerTitle + ' Trailer';
+        document.getElementById('bookingTrailerFrame').src = 'https://www.youtube.com/embed/' + videoId + '?autoplay=1&rel=0';
+        modal.style.display = 'flex';
+        modal.setAttribute('aria-hidden', 'false');
+    });
+});
+function closeBookingTrailer() {
+    const modal = document.getElementById('bookingTrailerModal');
+    document.getElementById('bookingTrailerFrame').src = '';
+    modal.style.display = 'none';
+    modal.setAttribute('aria-hidden', 'true');
+}
+document.getElementById('closeBookingTrailer').addEventListener('click', closeBookingTrailer);
+document.getElementById('bookingTrailerModal').addEventListener('click', (event) => {
+    if (event.target.id === 'bookingTrailerModal') closeBookingTrailer();
+});
+document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') closeBookingTrailer();
+});
+
 const basePrice = <?= floatval($movie['price']) ?>;
 const vipExtraFee = <?= floatval($vip_extra_fee) ?>;
 const prevBookedCount = <?= intval($prev_booked_seats_count) ?>;

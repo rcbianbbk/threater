@@ -7,9 +7,11 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 theaterRequireActiveUser($conn);
 
+$redirect = theaterSafeLocalRedirect($_POST['redirect'] ?? $_GET['redirect'] ?? 'index.php');
+
 // If already logged in, redirect home
 if (isset($_SESSION['user_id'])) {
-    header("Location: index.php");
+    header("Location: " . $redirect);
     exit();
 }
 
@@ -21,14 +23,6 @@ $error = $error_messages[$_GET['error'] ?? ''] ?? '';
 $success = (($_GET['reset'] ?? '') === 'success')
     ? 'Your password has been updated. Sign in with your new password.'
     : '';
-$redirect = trim((string)($_GET['redirect'] ?? 'index.php'));
-$redirect_parts = parse_url($redirect);
-if ($redirect === '' || $redirect_parts === false || !empty($redirect_parts['scheme'])
-    || !empty($redirect_parts['host']) || strpos($redirect, '\\') !== false
-    || preg_match('~(?:^|/)\.\.(?:/|$)~', (string)($redirect_parts['path'] ?? ''))) {
-    $redirect = 'index.php';
-}
-
 if (isset($_POST['login'])) {
     $email = trim($_POST['email']);
     $password = $_POST['password'];
@@ -39,10 +33,11 @@ if (isset($_POST['login'])) {
     $result = $stmt->get_result();
 
     if ($row = $result->fetch_assoc()) {
-        if (password_verify($password, $row['password']) || $password === $row['password']) {
+        if (theaterVerifyAndUpgradePassword($conn, 'users', (int)$row['id'], $password, (string)$row['password'])) {
             if (strtolower(trim((string)$row['account_status'])) !== 'active') {
                 $error = 'This account has been suspended. Contact the theater administrator for assistance.';
             } else {
+                session_regenerate_id(true);
                 $_SESSION['user_id'] = $row['id'];
                 $_SESSION['user_name'] = $row['name'];
 
@@ -123,6 +118,7 @@ if (isset($_POST['login'])) {
         <?php endif; ?>
 
         <form method="POST">
+            <input type="hidden" name="redirect" value="<?= htmlspecialchars($redirect, ENT_QUOTES, 'UTF-8') ?>">
             <div class="form-group">
                 <label class="form-label"><i class="fa-regular fa-envelope"></i> Email Address</label>
                 <input type="email" name="email" class="form-control" placeholder="name@example.com" required autofocus>
@@ -149,7 +145,7 @@ if (isset($_POST['login'])) {
         </form>
 
         <div style="text-align: center; margin-top: 25px; padding-top: 20px; border-top: 1px solid var(--border-color); font-size: 14px; color: var(--text-muted);">
-            Don't have an account yet? <a href="signup.php" style="color: var(--accent); font-weight: 700;">Create Account</a>
+            Don't have an account? <a href="signup.php?redirect=<?= rawurlencode($redirect) ?>" style="color: var(--accent); font-weight: 700;">Sign Up</a>
         </div>
 
         <div style="text-align: center; margin-top: 15px;">

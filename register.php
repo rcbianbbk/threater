@@ -7,34 +7,43 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 
 $error = "";
+$redirect = theaterSafeLocalRedirect($_POST['redirect'] ?? $_GET['redirect'] ?? 'index.php');
 
 if (isset($_POST['signup'])) {
-    $name = trim($_POST['name']);
-    $email = trim($_POST['email']);
+    $name = trim((string)($_POST['name'] ?? ''));
+    $email = strtolower(trim((string)($_POST['email'] ?? '')));
     $phone = trim($_POST['phone'] ?? '');
-    $password = $_POST['password'];
+    $password = (string)($_POST['password'] ?? '');
+    $confirm_password = (string)($_POST['confirm_password'] ?? '');
 
-    // Check if email already exists
-    $check = $conn->prepare("SELECT id FROM users WHERE email = ?");
-    $check->bind_param("s", $email);
-    $check->execute();
-    
-    if ($check->get_result()->num_rows > 0) {
-        $error = "This email address is already registered. Please sign in.";
-    } elseif (strlen($password) < 6) {
-        $error = "Password must be at least 6 characters long.";
-    } else {
-        $hashed_pass = password_hash($password, PASSWORD_DEFAULT);
-        $username = theaterGenerateUsername($conn, $email);
-        $stmt = $conn->prepare("INSERT INTO users (name, username, email, phone, password, is_verified) VALUES (?, ?, ?, ?, ?, 1)");
-        $stmt->bind_param("sssss", $name, $username, $email, $phone, $hashed_pass);
+    if ($name === '' || strlen($name) > 100 || !filter_var($email, FILTER_VALIDATE_EMAIL)
+        || strlen($email) > 100 || strlen($phone) > 20) {
+        $error = 'Enter a valid name, email address, and phone number.';
+    } elseif (strlen($password) < 8 || strlen($password) > 72) {
+        $error = 'Password must be between 8 and 72 characters long.';
+    } elseif (!hash_equals($password, $confirm_password)) {
+        $error = 'The passwords do not match.';
+    }
 
-        if ($stmt->execute()) {
-            $_SESSION['success_msg'] = "Account successfully registered! Please sign in.";
-            header("Location: user_login.php");
-            exit();
+    if ($error === '') {
+        $check = $conn->prepare("SELECT id FROM users WHERE email = ?");
+        $check->bind_param("s", $email);
+        $check->execute();
+        if ($check->get_result()->num_rows > 0) {
+            $error = "This email address is already registered. Please sign in.";
         } else {
-            $error = "Registration failed! Error: " . htmlspecialchars($conn->error);
+            $hashed_pass = password_hash($password, PASSWORD_DEFAULT);
+            $username = theaterGenerateUsername($conn, $email);
+            $stmt = $conn->prepare("INSERT INTO users (name, username, email, phone, password, is_verified) VALUES (?, ?, ?, ?, ?, 1)");
+            $stmt->bind_param("sssss", $name, $username, $email, $phone, $hashed_pass);
+
+            if ($stmt->execute()) {
+                $_SESSION['success_msg'] = "Account successfully registered! Please sign in.";
+                header("Location: user_login.php?redirect=" . rawurlencode($redirect));
+                exit();
+            } else {
+                $error = "Registration failed! Please try again.";
+            }
         }
     }
 }
@@ -231,11 +240,12 @@ if (isset($_POST['signup'])) {
 
         <?php if(!empty($error)): ?>
             <div style="margin-bottom: 15px; padding: 10px 14px; background: rgba(239, 68, 68, 0.1); color: #f87171; border-radius: 8px; font-size: 13px; border: 1px solid rgba(239, 68, 68, 0.2);">
-                <i class="fa-solid fa-triangle-exclamation"></i> <?= $error ?>
+                <i class="fa-solid fa-triangle-exclamation"></i> <?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?>
             </div>
         <?php endif; ?>
 
         <form method="POST">
+            <input type="hidden" name="redirect" value="<?= htmlspecialchars($redirect, ENT_QUOTES, 'UTF-8') ?>">
             <div class="form-group">
                 <label class="form-label"><i class="fa-regular fa-user"></i> Full Name</label>
                 <input type="text" name="name" class="form-control" placeholder="e.g. Alex Johnson" required autofocus>
@@ -253,7 +263,18 @@ if (isset($_POST['signup'])) {
 
             <div class="form-group" style="margin-bottom: 20px;">
                 <label class="form-label"><i class="fa-solid fa-lock"></i> Password</label>
-                <input type="password" name="password" class="form-control" placeholder="Minimum 6 characters" required>
+                <div class="password-toggle-field">
+                    <input type="password" id="registerPassword" name="password" class="form-control" placeholder="At least 8 characters" minlength="8" maxlength="72" autocomplete="new-password" required>
+                    <button type="button" class="password-toggle-button" onclick="toggleRegisterPassword('registerPassword', this)" aria-label="Show password"><i class="fa-regular fa-eye"></i></button>
+                </div>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 20px;">
+                <label class="form-label"><i class="fa-solid fa-lock"></i> Confirm Password</label>
+                <div class="password-toggle-field">
+                    <input type="password" id="registerConfirmPassword" name="confirm_password" class="form-control" placeholder="Re-enter your password" minlength="8" maxlength="72" autocomplete="new-password" required>
+                    <button type="button" class="password-toggle-button" onclick="toggleRegisterPassword('registerConfirmPassword', this)" aria-label="Show confirm password"><i class="fa-regular fa-eye"></i></button>
+                </div>
             </div>
 
             <button type="submit" name="signup" class="btn-submit">
@@ -277,7 +298,7 @@ if (isset($_POST['signup'])) {
         </div>
 
         <div style="text-align: center; margin-top: 20px; padding-top: 15px; border-top: 1px solid rgba(255,255,255,0.06); font-size: 13px; color: #94a3b8;">
-            Already have an account? <a href="user_login.php" style="color: #6366f1; font-weight: 700; text-decoration: none;">Sign In</a>
+            Already have an account? <a href="user_login.php?redirect=<?= rawurlencode($redirect) ?>" style="color: #6366f1; font-weight: 700; text-decoration: none;">Login</a>
         </div>
 
         <div style="text-align: center; margin-top: 10px;">
@@ -287,5 +308,16 @@ if (isset($_POST['signup'])) {
         </div>
     </div>
 
+    <script>
+    function toggleRegisterPassword(inputId, button) {
+        const input = document.getElementById(inputId);
+        const icon = button.querySelector('i');
+        const visible = input.type === 'password';
+        input.type = visible ? 'text' : 'password';
+        icon.classList.toggle('fa-eye', !visible);
+        icon.classList.toggle('fa-eye-slash', visible);
+        button.setAttribute('aria-label', visible ? 'Hide password' : 'Show password');
+    }
+    </script>
 </body>
 </html>

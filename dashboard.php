@@ -2,11 +2,13 @@
 $page_title = "Admin Dashboard | Cine Premiere Pro";
 date_default_timezone_set('Asia/Kathmandu');
 
+require_once __DIR__ . '/includes/session.php';
+theaterConfigureSession();
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
-if (empty($_SESSION['admin'])) {
+if (!theaterIsAdminSession()) {
     header("Location: admin_login.php");
     exit();
 }
@@ -450,10 +452,10 @@ if (isset($_POST['add_movie']) || isset($_POST['edit_movie'])) {
 
     if ($movie_id === false || $movie_id < 1 || $title === '' || strlen($title) > 200
         || $genre === '' || strlen($genre) > 100 || $duration === false || $duration < 1
-        || $price === false || $price < 0 || $rating === false || $rating < 0 || $rating > 10
+        || $price === false || $price < 0 || $rating === false || $rating < 0 || $rating > 5
         || !theaterIsValidReleaseDate($release_date) || !theaterIsValidReleaseDate($preorder_start_date)
         || !in_array($status, ['now_showing', 'coming_soon'], true)
-        || !theaterYouTubeVideoId($trailer_url) || strlen($poster_image) > 500
+        || ($trailer_url !== '' && !theaterYouTubeVideoId($trailer_url)) || strlen($poster_image) > 500
         || strlen($description) > 65535 || $show_times === '' || strlen($show_times) > 255) {
         $err = 'Enter valid movie details and a direct YouTube trailer URL.';
     } else {
@@ -1519,7 +1521,7 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
                                     <td style="width:80px;"><img src="<?= $h($poster) ?>" alt="Poster" style="width:50px; height:70px; object-fit:cover; border-radius:8px; border:1px solid var(--pro-border);"></td>
                                     <td>
                                         <strong style="color:#fff; font-size:15px; display:block; font-family:'Outfit',sans-serif;"><?= $h($m['title']) ?></strong>
-                                        <small style="color:#fbbf24; font-weight:600;"><i class="fa-solid fa-star"></i> <?= $h($m['rating'] ?: 4.5) ?> / 10</small>
+                                        <small style="color:#fbbf24; font-weight:600;"><i class="fa-solid fa-star"></i> <?= $h($m['rating'] ?? 4.5) ?> / 5</small>
                                     </td>
                                     <td><span style="background:rgba(99,102,241,.15); color:#818cf8; padding:4px 10px; border-radius:6px; font-size:12px; font-weight:600;"><?= $h($m['genre']) ?></span></td>
                                     <td><span style="font-weight:500;"><?= (int)$m['duration'] ?> Mins</span></td>
@@ -2118,11 +2120,11 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
                     <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Genre *</label><input type="text" name="genre" <?= $is_add ? '' : 'id="edit_genre"' ?> class="form-control" style="<?= $movie_modal_input ?>" required></div>
                     <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Duration (Mins) *</label><input type="number" name="duration" <?= $is_add ? '' : 'id="edit_duration"' ?> class="form-control" style="<?= $movie_modal_input ?>" required></div>
                     <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Ticket Price (Rs.) *</label><input type="number" step="0.01" name="price" <?= $is_add ? '' : 'id="edit_price"' ?> class="form-control" style="<?= $movie_modal_input ?>" required></div>
-                    <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Rating (0 - 10)</label><input type="number" step="0.1" name="rating" <?= $is_add ? 'value="8.9"' : 'id="edit_rating"' ?> class="form-control" style="<?= $movie_modal_input ?>"></div>
+                    <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Base Rating (0 - 5)</label><input type="number" min="0" max="5" step="0.1" name="rating" <?= $is_add ? 'value="4.5"' : 'id="edit_rating"' ?> class="form-control" style="<?= $movie_modal_input ?>"></div>
                     <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Screening / Release Date</label><input type="date" name="release_date" <?= $is_add ? '' : 'id="edit_release_date"' ?> class="form-control" style="<?= $movie_modal_input ?>"></div>
                     <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Preorder Start Date (Optional)</label><input type="date" name="preorder_start_date" <?= $is_add ? '' : 'id="edit_preorder_start_date"' ?> class="form-control" style="<?= $movie_modal_input ?>"></div>
                     <div class="form-group" style="grid-column:1/-1;"><label class="form-label" style="<?= $movie_modal_label ?>">Poster Image URL</label><input type="url" name="poster_image" <?= $is_add ? '' : 'id="edit_poster"' ?> class="form-control" style="<?= $movie_modal_input ?>"></div>
-                    <div class="form-group" style="grid-column:1/-1;"><label class="form-label" style="<?= $movie_modal_label ?>">YouTube Trailer URL *</label><input type="url" name="trailer_url" <?= $is_add ? '' : 'id="edit_trailer"' ?> placeholder="https://www.youtube.com/watch?v=XXXXXXXXXXX" required class="form-control" style="<?= $movie_modal_input ?>"></div>
+                    <div class="form-group" style="grid-column:1/-1;"><label class="form-label" style="<?= $movie_modal_label ?>">YouTube Trailer URL (optional)</label><input type="url" name="trailer_url" <?= $is_add ? '' : 'id="edit_trailer"' ?> placeholder="Leave blank to show Trailer Coming Soon" class="form-control" style="<?= $movie_modal_input ?>"></div>
                     <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Movie Status</label>
                         <select name="status" <?= $is_add ? '' : 'id="edit_status"' ?> class="form-control" style="<?= $movie_modal_input ?>">
                             <option value="now_showing" style="background:#0f1420;">Now Showing</option>
@@ -2412,7 +2414,7 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
         document.getElementById('edit_genre').value = movie.genre || '';
         document.getElementById('edit_duration').value = movie.duration || 120;
         document.getElementById('edit_price').value = movie.price || 350;
-        document.getElementById('edit_rating').value = movie.rating || 4.5;
+        document.getElementById('edit_rating').value = movie.rating ?? 4.5;
         document.getElementById('edit_release_date').value = movie.release_date || '';
         document.getElementById('edit_preorder_start_date').value = movie.preorder_start_date || '';
         document.getElementById('edit_poster').value = movie.poster_image || '';

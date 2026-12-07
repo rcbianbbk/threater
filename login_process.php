@@ -1,4 +1,6 @@
 <?php
+require_once __DIR__ . '/includes/session.php';
+theaterConfigureSession();
 session_start();
 include 'db.php';
 
@@ -6,6 +8,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     // Read the submitted credentials.
     $email = trim($_POST['email'] ?? '');
     $password = $_POST['password'] ?? '';
+    $redirect = theaterSafeLocalRedirect($_POST['redirect'] ?? 'index.php');
 
     if (!empty($email) && !empty($password)) {
         $stmt = $conn->prepare("SELECT id, name, password, account_status FROM users WHERE email = ?");
@@ -16,33 +19,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($result && $result->num_rows === 1) {
             $user = $result->fetch_assoc();
             
-            // Support hashed and legacy plain-text passwords.
-            if (password_verify($password, $user['password']) || $password === $user['password']) {
+            if (theaterVerifyAndUpgradePassword($conn, 'users', (int)$user['id'], $password, (string)$user['password'])) {
                 if (strtolower(trim((string)$user['account_status'])) !== 'active') {
-                    header("Location: login.php?error=account_suspended");
+                    header("Location: login.php?error=account_suspended&redirect=" . rawurlencode($redirect));
                     exit();
                 }
                 // Start the authenticated customer session.
+                session_regenerate_id(true);
                 $_SESSION['user_id'] = $user['id'];
                 $_SESSION['user_name'] = $user['name'];
                 
-                // Redirect to the storefront after login.
-                header("Location: index.php");
+                header("Location: " . $redirect);
                 exit();
             } else {
                 // Redirect with a generic invalid-password error.
-                header("Location: login.php?error=invalid_password");
+                header("Location: login.php?error=invalid_password&redirect=" . rawurlencode($redirect));
                 exit();
             }
         } else {
             // Redirect when no account matches the email.
-            header("Location: login.php?error=user_not_found");
+            header("Location: login.php?error=user_not_found&redirect=" . rawurlencode($redirect));
             exit();
         }
         $stmt->close();
     } else {
         // Require both credentials.
-        header("Location: login.php?error=empty_fields");
+        header("Location: login.php?error=empty_fields&redirect=" . rawurlencode($redirect));
         exit();
     }
 } else {

@@ -1,11 +1,14 @@
 <?php
+require_once __DIR__ . '/includes/session.php';
+theaterConfigureSession();
 session_start();
 include 'db.php';
 theaterRequireActiveUser($conn);
 
 // User must be logged in
 if (!isset($_SESSION['user_id'])) {
-    header("Location: user_login.php");
+    $login_redirect = 'book.php?movie_id=' . (int)($_POST['movie_id'] ?? 0);
+    header("Location: user_login.php?redirect=" . urlencode($login_redirect));
     exit();
 }
 

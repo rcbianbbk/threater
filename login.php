@@ -1,10 +1,16 @@
 <?php
+require_once __DIR__ . '/includes/session.php';
+theaterConfigureSession();
 session_start();
 include 'db.php';
 
+$redirect = theaterSafeLocalRedirect($_POST['redirect'] ?? $_GET['redirect'] ?? 'index.php');
 $error_messages = [
     'account_suspended' => 'This account has been suspended. Contact the theater administrator for assistance.',
     'account_unavailable' => 'This account is no longer available. Please contact the theater administrator.',
+    'invalid_password' => 'Incorrect password. Please try again.',
+    'user_not_found' => 'No account was found for this email address.',
+    'empty_fields' => 'Enter your email address and password to continue.',
 ];
 $error = $error_messages[$_GET['error'] ?? ''] ?? '';
 $success = (($_GET['reset'] ?? '') === 'success')
@@ -24,13 +30,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($result && $result->num_rows === 1) {
             $user = $result->fetch_assoc();
             // Support both hashed and legacy plain-text passwords.
-            if (password_verify($password, $user['password']) || $password === $user['password']) {
+            if (theaterVerifyAndUpgradePassword($conn, 'users', (int)$user['id'], $password, (string)$user['password'])) {
                 if (strtolower(trim((string)$user['account_status'])) !== 'active') {
                     $error = 'This account has been suspended. Contact the theater administrator for assistance.';
                 } else {
+                    session_regenerate_id(true);
                     $_SESSION['user_id'] = $user['id'];
                     $_SESSION['user_name'] = $user['name'];
-                    header("Location: index.php");
+
+                    header("Location: " . $redirect);
                     exit();
                 }
             } else {
@@ -110,6 +118,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         <?php endif; ?>
 
         <form action="login.php" method="POST">
+            <input type="hidden" name="redirect" value="<?= htmlspecialchars($redirect, ENT_QUOTES, 'UTF-8') ?>">
             <div class="form-group">
                 <label>Email Address</label>
                 <input type="email" name="email" required placeholder="bibek@gmail.com">
@@ -127,7 +136,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         </form>
 
         <div class="back-link">
-            Don't have an account? <a href="register.php">Create an account</a> | <a href="index.php">Return to home</a>
+            Don't have an account? <a href="register.php?redirect=<?= rawurlencode($redirect) ?>">Sign Up</a> | <a href="index.php">Return to home</a>
         </div>
     </div>
 

@@ -1,0 +1,167 @@
+<?php
+$page_title = 'Rate a Movie';
+require_once __DIR__ . '/includes/session.php';
+theaterConfigureSession();
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
+include 'db.php';
+
+$movie_id = filter_var($_GET['movie_id'] ?? $_POST['movie_id'] ?? null, FILTER_VALIDATE_INT);
+if ($movie_id === false || $movie_id < 1) {
+    http_response_code(400);
+    exit('Select a valid movie to rate.');
+}
+
+if (empty($_SESSION['user_id'])) {
+    $login_redirect = 'rate_movie.php?movie_id=' . $movie_id;
+    header('Location: user_login.php?redirect=' . urlencode($login_redirect));
+    exit();
+}
+theaterRequireActiveUser($conn);
+
+$movie_stmt = $conn->prepare("SELECT m.*,
+    COALESCE((SELECT AVG(r.rating) FROM movie_ratings r WHERE r.movie_id = m.id), m.rating, 4.5) AS display_rating,
+    (SELECT COUNT(*) FROM movie_ratings r WHERE r.movie_id = m.id) AS rating_count
+    FROM movies m WHERE m.id = ?");
+$movie_stmt->bind_param('i', $movie_id);
+$movie_stmt->execute();
+$movie = $movie_stmt->get_result()->fetch_assoc();
+$movie_stmt->close();
+if (!$movie) {
+    http_response_code(404);
+    exit('The selected movie could not be found.');
+}
+
+$user_id = (int)$_SESSION['user_id'];
+$current_rating_stmt = $conn->prepare('SELECT rating FROM movie_ratings WHERE movie_id = ? AND user_id = ?');
+$current_rating_stmt->bind_param('ii', $movie_id, $user_id);
+$current_rating_stmt->execute();
+$current_rating_row = $current_rating_stmt->get_result()->fetch_assoc();
+$current_rating_stmt->close();
+$current_rating = $current_rating_row ? (float)$current_rating_row['rating'] : null;
+
+$csrf_token = $_SESSION['movie_rating_csrf'] ?? '';
+if (!is_string($csrf_token) || strlen($csrf_token) !== 64) {
+    $csrf_token = bin2hex(random_bytes(32));
+    $_SESSION['movie_rating_csrf'] = $csrf_token;
+}
+
+$error = '';
+$success = (($_GET['result'] ?? '') === 'success')
+    ? 'Your rating has been saved.'
+    : '';
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    if (!hash_equals($csrf_token, (string)($_POST['csrf_token'] ?? ''))) {
+        http_response_code(403);
+        $error = 'Your session expired. Reload this page and try again.';
+    } else {
+        $rating = filter_var($_POST['rating'] ?? null, FILTER_VALIDATE_FLOAT);
+        if ($rating === false || $rating < 0.5 || $rating > 5
+            || abs(($rating * 2) - round($rating * 2)) > 0.00001) {
+            $error = 'Choose a rating from 0.5 to 5 stars in half-star steps.';
+        } else {
+            try {
+                $save_rating_stmt = $conn->prepare("INSERT INTO movie_ratings (movie_id, user_id, rating)
+                    VALUES (?, ?, ?)
+                    ON DUPLICATE KEY UPDATE rating = VALUES(rating), updated_at = CURRENT_TIMESTAMP");
+                $save_rating_stmt->bind_param('iid', $movie_id, $user_id, $rating);
+                $save_rating_stmt->execute();
+                $save_rating_stmt->close();
+                header('Location: rate_movie.php?movie_id=' . $movie_id . '&result=success');
+                exit();
+            } catch (mysqli_sql_exception $exception) {
+                error_log('Movie rating save failed: ' . $exception->getMessage());
+                $error = 'Your rating could not be saved. Please try again.';
+            }
+        }
+    }
+}
+
+$display_rating = max(0, min(5, (float)$movie['display_rating']));
+$poster = trim((string)($movie['poster_url'] ?? ''));
+if ($poster === '') {
+    $poster = trim((string)($movie['poster_image'] ?? ''));
+}
+if ($poster === '') {
+    $poster = 'assets/images/movie-poster-placeholder.svg';
+}
+include 'includes/header.php';
+?>
+
+<main class="container rating-page">
+    <section class="glass-card rating-panel">
+        <a class="rating-back-link" href="index.php#movies"><i class="fa-solid fa-arrow-left"></i> Back to movies</a>
+        <div class="rating-movie">
+            <img src="<?= htmlspecialchars($poster, ENT_QUOTES, 'UTF-8') ?>" alt="<?= htmlspecialchars($movie['title'], ENT_QUOTES, 'UTF-8') ?>" onerror="this.onerror=null;this.src='assets/images/movie-poster-placeholder.svg'">
+            <div>
+                <p class="rating-eyebrow">CUSTOMER RATING</p>
+                <h1><?= htmlspecialchars($movie['title'], ENT_QUOTES, 'UTF-8') ?></h1>
+                <div class="rating-summary">
+                    <span class="movie-rating-stars"><?= theaterRatingStarsHtml($display_rating) ?></span>
+                    <strong><?= number_format($display_rating, 1) ?>/5</strong>
+                    <span><?= (int)$movie['rating_count'] ?> customer ratings</span>
+                </div>
+            </div>
+        </div>
+
+        <?php if ($success !== ''): ?>
+            <div class="alert alert-success" role="status"><?= htmlspecialchars($success, ENT_QUOTES, 'UTF-8') ?></div>
+        <?php endif; ?>
+        <?php if ($error !== ''): ?>
+            <div class="alert alert-danger" role="alert"><?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?></div>
+        <?php endif; ?>
+
+        <form method="POST" class="rating-form">
+            <input type="hidden" name="movie_id" value="<?= (int)$movie_id ?>">
+            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
+            <input type="hidden" id="ratingValue" name="rating" value="<?= $current_rating === null ? '' : number_format($current_rating, 1, '.', '') ?>">
+            <fieldset>
+                <legend><?= $current_rating === null ? 'Your rating' : 'Update your rating' ?></legend>
+                <div class="rating-inputs">
+                    <?php for ($value = 1; $value <= 5; $value++): ?>
+                        <button type="button" class="rating-choice <?= $current_rating !== null && $value <= floor($current_rating) ? 'selected' : '' ?>" data-rating="<?= $value ?>" aria-label="Rate <?= $value ?> <?= $value === 1 ? 'star' : 'stars' ?>">
+                            <span><i class="fa-solid fa-star" aria-hidden="true"></i></span>
+                        </button>
+                    <?php endfor; ?>
+                </div>
+                <label class="rating-half-step">
+                    <span>Or choose a half-star rating</span>
+                    <select id="ratingHalfStep" aria-label="Half-star rating">
+                        <option value="">Choose rating</option>
+                        <?php for ($value = 0.5; $value <= 5; $value += 0.5): ?>
+                            <option value="<?= number_format($value, 1, '.', '') ?>" <?= $current_rating !== null && abs($current_rating - $value) < 0.001 ? 'selected' : '' ?>>
+                                <?= number_format($value, 1) ?> / 5
+                            </option>
+                        <?php endfor; ?>
+                    </select>
+                </label>
+                <p class="rating-help">You can rate once per movie and update your rating later.</p>
+            </fieldset>
+            <button type="submit" class="btn btn-primary btn-lg"><i class="fa-solid fa-star"></i> Save Rating</button>
+        </form>
+
+        <a class="rating-book-link" href="book.php?movie_id=<?= (int)$movie_id ?>"><i class="fa-solid fa-ticket"></i> View movie details and showtimes</a>
+    </section>
+</main>
+<script>
+document.querySelectorAll('.rating-choice').forEach((choice) => {
+    choice.addEventListener('click', () => {
+        const rating = Number(choice.dataset.rating);
+        document.getElementById('ratingValue').value = rating;
+        document.querySelectorAll('.rating-choice').forEach((choice) => {
+            choice.classList.toggle('selected', Number(choice.dataset.rating) <= rating);
+        });
+        document.getElementById('ratingHalfStep').value = '';
+    });
+});
+document.getElementById('ratingHalfStep').addEventListener('change', (event) => {
+    if (!event.target.value) return;
+    const rating = Number(event.target.value);
+    document.getElementById('ratingValue').value = event.target.value;
+    document.querySelectorAll('.rating-choice').forEach((choice) => {
+        choice.classList.toggle('selected', Number(choice.dataset.rating) <= rating);
+    });
+});
+</script>
+<?php include 'includes/footer.php'; ?>

@@ -1,4 +1,6 @@
 <?php
+require_once __DIR__ . '/includes/session.php';
+theaterConfigureSession();
 session_start();
 include_once 'db.php'; // Database connection
 

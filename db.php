@@ -1,4 +1,7 @@
 <?php
+require_once __DIR__ . '/includes/session.php';
+theaterConfigureSession();
+
 // Local XAMPP defaults can be overridden with DB_HOST, DB_PORT, DB_NAME,
 // DB_USER, and DB_PASS in production.
 $host = getenv('DB_HOST') ?: '127.0.0.1';
@@ -136,6 +139,64 @@ function theaterYouTubeVideoId($url) {
     return preg_match('/^[A-Za-z0-9_-]{11}$/', $video_id) ? $video_id : '';
 }
 
+function theaterRatingStarsHtml($rating) {
+    $rating = max(0, min(5, (float)$rating));
+    $full_stars = (int)floor($rating);
+    $fraction = $rating - $full_stars;
+    $html = '';
+
+    for ($index = 0; $index < 5; $index++) {
+        if ($index < $full_stars) {
+            $icon = 'fa-solid fa-star';
+        } elseif ($index === $full_stars && $fraction >= 0.25 && $fraction < 0.75) {
+            $icon = 'fa-solid fa-star-half-stroke';
+        } elseif ($index === $full_stars && $fraction >= 0.75) {
+            $icon = 'fa-solid fa-star';
+        } else {
+            $icon = 'fa-regular fa-star';
+        }
+        $html .= '<i class="' . $icon . '" aria-hidden="true"></i>';
+    }
+
+    return $html;
+}
+
+function theaterVerifyAndUpgradePassword($conn, $table, $id, $password, $stored_password) {
+    if (!in_array($table, ['users', 'admins'], true)) {
+        throw new InvalidArgumentException('Invalid password table.');
+    }
+
+    $password_is_valid = password_verify((string)$password, (string)$stored_password);
+    $legacy_password_is_valid = !$password_is_valid
+        && hash_equals((string)$stored_password, (string)$password);
+    if (!$password_is_valid && !$legacy_password_is_valid) {
+        return false;
+    }
+
+    if ($legacy_password_is_valid || password_needs_rehash((string)$stored_password, PASSWORD_DEFAULT)) {
+        $password_hash = password_hash((string)$password, PASSWORD_DEFAULT);
+        $stmt = $conn->prepare("UPDATE {$table} SET password = ? WHERE id = ?");
+        $stmt->bind_param('si', $password_hash, $id);
+        $stmt->execute();
+        $stmt->close();
+    }
+
+    return true;
+}
+
+function theaterSafeLocalRedirect($redirect, $fallback = 'index.php') {
+    $redirect = trim((string)$redirect);
+    $parts = parse_url($redirect);
+
+    if ($redirect === '' || $parts === false || !empty($parts['scheme']) || !empty($parts['host'])
+        || strpos($redirect, '\\') !== false || strpos($redirect, '//') === 0
+        || preg_match('~(?:^|/)\.\.(?:/|$)~', (string)($parts['path'] ?? ''))) {
+        return $fallback;
+    }
+
+    return $redirect;
+}
+
 function theaterIsValidReleaseDate($date) {
     if ($date === null || $date === '') {
         return true;
@@ -180,7 +241,7 @@ function theaterAuthenticateAdmin($conn, $identity, $password) {
     $stmt->execute();
     $admin = $stmt->get_result()->fetch_assoc();
 
-    if ($admin && (password_verify($password, (string)$admin['password']) || $password === (string)$admin['password'])) {
+    if ($admin && theaterVerifyAndUpgradePassword($conn, 'admins', (int)$admin['id'], $password, (string)$admin['password'])) {
         $linked_user_id = (int)($admin['user_id'] ?? 0);
         if ($linked_user_id > 0) {
             $linked_user_stmt = $conn->prepare("SELECT account_status, role FROM users WHERE id = ?");
@@ -205,7 +266,7 @@ function theaterAuthenticateAdmin($conn, $identity, $password) {
     $stmt->execute();
     $admin_user = $stmt->get_result()->fetch_assoc();
 
-    if ($admin_user && (password_verify($password, (string)$admin_user['password']) || $password === (string)$admin_user['password'])) {
+    if ($admin_user && theaterVerifyAndUpgradePassword($conn, 'users', (int)$admin_user['id'], $password, (string)$admin_user['password'])) {
         return [
             'username' => (string)$admin_user['email'],
             'user_id' => (int)$admin_user['id'],
@@ -339,16 +400,49 @@ $conn->query("CREATE TABLE IF NOT EXISTS admin_audit_log (
 if (!columnExists($conn, 'admins', 'user_id')) {
     $conn->query("ALTER TABLE admins ADD COLUMN user_id INT DEFAULT NULL");
 }
+$default_admin_stmt = $conn->prepare("SELECT id FROM admins WHERE username = 'admin' LIMIT 1");
+$default_admin_stmt->execute();
+$default_admin_exists = $default_admin_stmt->get_result()->num_rows > 0;
+$default_admin_stmt->close();
+if (!$default_admin_exists) {
+    $default_admin_password = password_hash('admin123', PASSWORD_DEFAULT);
+    $default_admin_insert = $conn->prepare("INSERT INTO admins (username, password) VALUES ('admin', ?)");
+    $default_admin_insert->bind_param('s', $default_admin_password);
+    try {
+        $default_admin_insert->execute();
+    } catch (mysqli_sql_exception $exception) {
+        if ((int)$exception->getCode() !== 1062) {
+            throw $exception;
+        }
+    }
+    $default_admin_insert->close();
+}
 
-$conn->query("CREATE TABLE IF NOT EXISTS notifications (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    user_id INT DEFAULT NULL,
-    message TEXT NOT NULL,
-    type VARCHAR(50) NOT NULL DEFAULT 'announcement',
-    is_read TINYINT(1) NOT NULL DEFAULT 0,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    INDEX idx_notifications_user_created (user_id, created_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+try {
+    $conn->query("CREATE TABLE IF NOT EXISTS notifications (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id INT DEFAULT NULL,
+        message TEXT NOT NULL,
+        type VARCHAR(50) NOT NULL DEFAULT 'announcement',
+        is_read TINYINT(1) NOT NULL DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_notifications_user_created (user_id, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+} catch (mysqli_sql_exception $exception) {
+    if ((int)$exception->getCode() !== 1813) {
+        throw $exception;
+    }
+
+    error_log('Notifications table has an orphaned InnoDB tablespace: ' . $exception->getMessage());
+    http_response_code(500);
+    $safe_database_name = htmlspecialchars((string)$db, ENT_QUOTES, 'UTF-8');
+    die("<div style='font-family:sans-serif; background:#0b0f19; color:#f87171; padding:30px; text-align:center; min-height:100vh;'>
+        <h2>Database Repair Required</h2>
+        <p>MySQL found an orphaned InnoDB tablespace for the notifications table. The application cannot safely remove it automatically.</p>
+        <p>Back up your database and MySQL data directory first. If you do not need to recover existing notifications, stop MySQL in XAMPP, move the orphaned <code>notifications.ibd</code> file out of <code>mysql/data/{$safe_database_name}/</code>, then restart MySQL and reload this page. MySQL will create a fresh, empty notifications table.</p>
+        <p>If you need the existing notifications, restore from a backup or ask a database administrator to recover the tablespace instead of moving the file.</p>
+    </div>");
+}
 if (!columnExists($conn, 'notifications', 'user_id')) {
     $conn->query("ALTER TABLE notifications ADD COLUMN user_id INT DEFAULT NULL");
 }
@@ -442,10 +536,44 @@ if ($rating_column && strtolower($rating_column['Type']) === 'decimal(2,1)') {
     $conn->query("ALTER TABLE movies MODIFY COLUMN rating DECIMAL(3,1) DEFAULT 4.5");
 }
 
+// Convert the legacy 0-10 catalog rating scale once, preserving existing movie scores.
+$conn->query("CREATE TABLE IF NOT EXISTS schema_migrations (
+    migration VARCHAR(100) PRIMARY KEY,
+    applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+$conn->begin_transaction();
+try {
+    $rating_scale_migration = $conn->query("INSERT IGNORE INTO schema_migrations (migration) VALUES ('movie-rating-scale-five')");
+    if ($rating_scale_migration->affected_rows === 1) {
+        $conn->query("UPDATE movies SET rating = LEAST(5, GREATEST(0, ROUND(rating / 2, 1))) WHERE rating IS NOT NULL");
+    }
+    $conn->commit();
+} catch (Throwable $exception) {
+    $conn->rollback();
+    throw $exception;
+}
+
 if (columnExists($conn, 'movies', 'poster_image') && columnExists($conn, 'movies', 'poster_url')) {
     $conn->query("UPDATE movies SET poster_url = poster_image WHERE (poster_url IS NULL OR TRIM(poster_url) = '') AND poster_image IS NOT NULL AND TRIM(poster_image) != ''");
     $conn->query("UPDATE movies SET poster_image = poster_url WHERE (poster_image IS NULL OR TRIM(poster_image) = '') AND poster_url IS NOT NULL AND TRIM(poster_url) != ''");
 }
+
+$conn->query("CREATE TABLE IF NOT EXISTS movie_ratings (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    movie_id INT NOT NULL,
+    user_id INT NOT NULL,
+    rating DECIMAL(2,1) NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_movie_ratings_movie_user (movie_id, user_id),
+    INDEX idx_movie_ratings_movie (movie_id),
+    CONSTRAINT fk_movie_ratings_movie FOREIGN KEY (movie_id) REFERENCES movies(id) ON DELETE CASCADE,
+    CONSTRAINT fk_movie_ratings_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+$conn->query("UPDATE movies SET trailer_url = NULL
+    WHERE LEFT(trailer_url, LENGTH('https://www.youtube.com/results?search_query='))
+        = 'https://www.youtube.com/results?search_query='");
 
 // Bookings table
 $conn->query("CREATE TABLE IF NOT EXISTS bookings (
@@ -519,20 +647,11 @@ $conn->query("UPDATE bookings SET show_date = DATE(booking_date) WHERE show_date
 $check_movies = $conn->query("SELECT COUNT(*) as cnt FROM movies");
 if ($check_movies && $check_movies->fetch_assoc()['cnt'] == 0) {
     $conn->query("INSERT INTO movies (title, genre, duration, price, poster_image, description, rating, trailer_url, show_times, status) VALUES 
-    ('Oppenheimer', 'Biography / Drama / History', 180, 400.00, 'https://images.unsplash.com/photo-1536440136628-849c177e76a1?w=800&auto=format&fit=crop&q=80', 'The story of American scientist J. Robert Oppenheimer and his role in the development of the atomic bomb.', 8.9, 'https://www.youtube.com/watch?v=uYPbbksJxIg', '11:00 AM, 02:45 PM, 06:30 PM, 10:00 PM', 'now_showing'),
-    ('Dune: Part Two', 'Action / Adventure / Sci-Fi', 166, 450.00, 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=800&auto=format&fit=crop&q=80', 'Paul Atreides unites with Chani and the Fremen while seeking revenge against the conspirators who destroyed his family.', 8.8, 'https://www.youtube.com/watch?v=Way9Dexny3w', '10:00 AM, 01:30 PM, 05:00 PM, 08:30 PM', 'now_showing'),
-    ('Spider-Man: Across the Spider-Verse', 'Animation / Action / Adventure', 140, 380.00, 'https://images.unsplash.com/photo-1635805737707-575885ab0820?w=800&auto=format&fit=crop&q=80', 'Miles Morales catapults across the Multiverse, where he encounters a team of Spider-People charged with protecting its very existence.', 8.7, 'https://www.youtube.com/watch?v=cqGjhVJWtEg', '11:30 AM, 03:00 PM, 06:15 PM, 09:15 PM', 'now_showing'),
-    ('Interstellar Remastered', 'Adventure / Drama / Sci-Fi', 169, 420.00, 'https://images.unsplash.com/photo-1451187580459-43490279c0fa?w=800&auto=format&fit=crop&q=80', 'When Earth becomes uninhabitable in the future, a farmer and ex-NASA pilot is tasked to pilot a spacecraft to find a new planet.', 8.7, 'https://www.youtube.com/watch?v=zSWdZVtXT7E', '12:00 PM, 04:00 PM, 07:45 PM', 'now_showing')
+    ('Oppenheimer', 'Biography / Drama / History', 180, 400.00, 'https://images.unsplash.com/photo-1536440136628-849c177e76a1?w=800&auto=format&fit=crop&q=80', 'The story of American scientist J. Robert Oppenheimer and his role in the development of the atomic bomb.', 4.5, 'https://www.youtube.com/watch?v=uYPbbksJxIg', '11:00 AM, 02:45 PM, 06:30 PM, 10:00 PM', 'now_showing'),
+    ('Dune: Part Two', 'Action / Adventure / Sci-Fi', 166, 450.00, 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=800&auto=format&fit=crop&q=80', 'Paul Atreides unites with Chani and the Fremen while seeking revenge against the conspirators who destroyed his family.', 4.4, 'https://www.youtube.com/watch?v=Way9Dexny3w', '10:00 AM, 01:30 PM, 05:00 PM, 08:30 PM', 'now_showing'),
+    ('Spider-Man: Across the Spider-Verse', 'Animation / Action / Adventure', 140, 380.00, 'https://images.unsplash.com/photo-1635805737707-575885ab0820?w=800&auto=format&fit=crop&q=80', 'Miles Morales catapults across the Multiverse, where he encounters a team of Spider-People charged with protecting its very existence.', 4.4, 'https://www.youtube.com/watch?v=cqGjhVJWtEg', '11:30 AM, 03:00 PM, 06:15 PM, 09:15 PM', 'now_showing'),
+    ('Interstellar Remastered', 'Adventure / Drama / Sci-Fi', 169, 420.00, 'https://images.unsplash.com/photo-1451187580459-43490279c0fa?w=800&auto=format&fit=crop&q=80', 'When Earth becomes uninhabitable in the future, a farmer and ex-NASA pilot is tasked to pilot a spacecraft to find a new planet.', 4.4, 'https://www.youtube.com/watch?v=zSWdZVtXT7E', '12:00 PM, 04:00 PM, 07:45 PM', 'now_showing')
     ");
 }
 
-$conn->query("
-    UPDATE movies
-    SET trailer_url = CONCAT(
-        'https://www.youtube.com/results?search_query=',
-        REPLACE(REPLACE(REPLACE(TRIM(title), '&', '%26'), ' ', '+'), ':', '%3A'),
-        '+official+trailer'
-    )
-    WHERE trailer_url IS NULL OR TRIM(trailer_url) = ''
-");
 ?>

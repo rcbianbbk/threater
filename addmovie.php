@@ -1,4 +1,6 @@
 <?php
+require_once __DIR__ . '/includes/session.php';
+theaterConfigureSession();
 session_start();
 include 'db.php';
 
@@ -37,7 +39,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         || $duration === false || $duration < 1 || $price === false || $price < 0
         || !in_array($status, ['now_showing', 'coming_soon'], true)
         || !theaterIsValidReleaseDate($release_date)
-        || !theaterYouTubeVideoId($trailer_url)
+        || ($trailer_url !== '' && !theaterYouTubeVideoId($trailer_url))
         || strlen($poster_image) > 500 || strlen($description) > 65535
         || $show_times === '' || strlen($show_times) > 255) {
         $error = 'Enter valid movie details and a direct YouTube trailer URL.';
@@ -126,7 +128,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             <div style="margin-bottom: 15px;">
                 <label style="display:block; margin-bottom:5px;">YouTube Trailer URL</label>
-                <input type="url" name="trailer_url" required placeholder="https://www.youtube.com/watch?v=XXXXXXXXXXX" style="width:100%; padding:10px; background:#1e293b; border:1px solid #334155; color:#fff; border-radius:6px;">
+                <input type="url" name="trailer_url" placeholder="Optional YouTube trailer URL" style="width:100%; padding:10px; background:#1e293b; border:1px solid #334155; color:#fff; border-radius:6px;">
             </div>
 
             <div style="margin-bottom: 15px;">

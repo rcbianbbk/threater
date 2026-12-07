@@ -2,6 +2,8 @@
 // Use Nepal Standard Time for theater dates and notifications.
 date_default_timezone_set('Asia/Kathmandu');
 
+require_once __DIR__ . '/session.php';
+theaterConfigureSession();
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
@@ -32,7 +34,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 // 1. Handle Admin Quick Login
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['popup_admin_login'])) {
     $username = trim($_POST['admin_username'] ?? '');
-    $password = trim($_POST['admin_password'] ?? '');
+    $password = (string)($_POST['admin_password'] ?? '');
 
     $admin = theaterAuthenticateAdmin($conn, $username, $password);
     if ($admin) {
@@ -55,7 +57,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['popup_admin_login']))
 // 2. Handle Client Quick Login
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['popup_user_login'])) {
     $email = trim($_POST['user_email'] ?? '');
-    $password = trim($_POST['user_password'] ?? '');
+    $password = (string)($_POST['user_password'] ?? '');
 
     $stmt = $conn->prepare("SELECT * FROM users WHERE email = ?");
     if ($stmt) {
@@ -64,10 +66,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['popup_user_login'])) 
         $res = $stmt->get_result();
         if ($res && $res->num_rows > 0) {
             $user = $res->fetch_assoc();
-            if (password_verify($password, $user['password']) || $password === $user['password']) {
+            if (theaterVerifyAndUpgradePassword($conn, 'users', (int)$user['id'], $password, (string)$user['password'])) {
                 if (strtolower(trim((string)$user['account_status'])) !== 'active') {
                     $user_login_error = "This account has been suspended. Contact the theater administrator for assistance.";
                 } else {
+                    session_regenerate_id(true);
                     $_SESSION['user_id'] = $user['id'];
                     $_SESSION['user_name'] = $user['name'];
                     header("Location: " . $_SERVER['PHP_SELF']);
@@ -87,28 +90,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['popup_user_signup']))
     $name = trim($_POST['signup_name'] ?? '');
     $email = trim($_POST['signup_email'] ?? '');
     $location = trim($_POST['signup_location'] ?? '');
-    $password = trim($_POST['signup_password'] ?? '');
+    $password = (string)($_POST['signup_password'] ?? '');
+    $confirm_password = (string)($_POST['signup_password_confirm'] ?? '');
 
-    $check = $conn->prepare("SELECT id FROM users WHERE email = ?");
-    $check->bind_param("s", $email);
-    $check->execute();
-    $check->store_result();
+    if ($name === '' || strlen($name) > 100 || !filter_var($email, FILTER_VALIDATE_EMAIL)
+        || strlen($email) > 100 || $location === '' || strlen($location) > 255
+        || strlen($password) < 8 || strlen($password) > 72) {
+        $user_signup_error = 'Enter valid details and a password between 8 and 72 characters.';
+    } elseif (!hash_equals($password, $confirm_password)) {
+        $user_signup_error = 'The passwords do not match.';
+    }
 
-    if ($check->num_rows > 0) {
-        $user_signup_error = "Email already registered!";
-    } else {
-        $hashed_password = password_hash($password, PASSWORD_DEFAULT);
-        $username = theaterGenerateUsername($conn, $email);
-        $stmt = $conn->prepare("INSERT INTO users (name, username, email, location, password) VALUES (?, ?, ?, ?, ?)");
-        if ($stmt) {
-            $stmt->bind_param("sssss", $name, $username, $email, $location, $hashed_password);
-            if ($stmt->execute()) {
-                $_SESSION['user_id'] = $stmt->insert_id;
-                $_SESSION['user_name'] = $name;
-                header("Location: " . $_SERVER['PHP_SELF']);
-                exit();
-            } else {
-                $user_signup_error = "Registration failed. Try again.";
+    if ($user_signup_error === '') {
+        $check = $conn->prepare("SELECT id FROM users WHERE email = ?");
+        $check->bind_param("s", $email);
+        $check->execute();
+        $check->store_result();
+        if ($check->num_rows > 0) {
+            $user_signup_error = "Email already registered!";
+        } else {
+            $hashed_password = password_hash($password, PASSWORD_DEFAULT);
+            $username = theaterGenerateUsername($conn, $email);
+            $stmt = $conn->prepare("INSERT INTO users (name, username, email, location, password) VALUES (?, ?, ?, ?, ?)");
+            if ($stmt) {
+                $stmt->bind_param("sssss", $name, $username, $email, $location, $hashed_password);
+                if ($stmt->execute()) {
+                    session_regenerate_id(true);
+                    $_SESSION['user_id'] = $stmt->insert_id;
+                    $_SESSION['user_name'] = $name;
+                    header("Location: " . $_SERVER['PHP_SELF']);
+                    exit();
+                } else {
+                    $user_signup_error = "Registration failed. Try again.";
+                }
             }
         }
     }
@@ -298,12 +312,12 @@ $current_script = basename($_SERVER['PHP_SELF']);
                         <i class="fa-solid fa-power-off"></i>
                     </a>
                 <?php else: ?>
-                    <button type="button" onclick="openModal('userLoginModal')" style="color: #fff; background: transparent; border: 1px solid rgba(255,255,255,0.15); padding: 8px 18px; border-radius: 30px; font-size: 13px; font-weight: 600; cursor: pointer; display: flex; align-items: center; gap: 6px; transition: 0.3s;">
+                    <a href="user_login.php" style="color: #fff; background: transparent; border: 1px solid rgba(255,255,255,0.15); padding: 8px 18px; border-radius: 30px; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; transition: 0.3s;">
                         <i class="fa-solid fa-user" style="color: #d4af37;"></i> Login
-                    </button>
-                    <button type="button" onclick="openModal('userSignupModal')" style="background: linear-gradient(135deg, #d4af37, #aa771c); color: #000; border: none; padding: 8px 20px; border-radius: 30px; font-size: 13px; font-weight: 700; cursor: pointer; box-shadow: 0 4px 15px rgba(212,175,55,0.35); transition: 0.3s;">
-                    Register
-                    </button>
+                    </a>
+                    <a href="signup.php" style="background: linear-gradient(135deg, #d4af37, #aa771c); color: #000; border: none; padding: 8px 20px; border-radius: 30px; font-size: 13px; font-weight: 700; box-shadow: 0 4px 15px rgba(212,175,55,0.35); transition: 0.3s;">
+                    Sign Up
+                    </a>
                 <?php endif; ?>
             </div>
         </nav>
@@ -360,6 +374,7 @@ $current_script = basename($_SERVER['PHP_SELF']);
                 </div>
                 <button type="submit" style="width: 100%; background: linear-gradient(135deg, #d4af37, #aa771c); color: #000; border: none; padding: 12px; border-radius: 8px; font-weight: 700; cursor: pointer;">Login</button>
             </form>
+            <p style="margin:16px 0 0; color:#aaa; text-align:center; font-size:13px;">Don't have an account? <a href="signup.php" style="color:#f3d16a; font-weight:700;">Sign Up</a></p>
         </div>
     </div>
 
@@ -390,12 +405,23 @@ $current_script = basename($_SERVER['PHP_SELF']);
                     </div>
                     <input type="text" id="signup_location" name="signup_location" required placeholder="Detecting or enter location" style="width: 100%; padding: 10px 14px; background: #1a1a1a; border: 1px solid rgba(255,255,255,0.15); color: #fff; border-radius: 8px; box-sizing: border-box;">
                 </div>
-                <div style="margin-bottom: 20px;">
+                <div style="margin-bottom: 12px;">
                     <label style="display: block; font-size: 12px; color: #bbb; margin-bottom: 4px;">Password</label>
-                    <input type="password" name="signup_password" required style="width: 100%; padding: 10px 14px; background: #1a1a1a; border: 1px solid rgba(255,255,255,0.15); color: #fff; border-radius: 8px; box-sizing: border-box;">
+                    <div class="password-toggle-field">
+                        <input type="password" id="headerSignupPassword" name="signup_password" minlength="8" maxlength="72" required autocomplete="new-password">
+                        <button type="button" class="password-toggle-button" onclick="toggleHeaderPassword('headerSignupPassword', this)" aria-label="Show password"><i class="fa-regular fa-eye"></i></button>
+                    </div>
                 </div>
-                <button type="submit" style="width: 100%; background: linear-gradient(135deg, #d4af37, #aa771c); color: #000; border: none; padding: 12px; border-radius: 8px; font-weight: 700; cursor: pointer;">Register</button>
+                <div style="margin-bottom: 20px;">
+                    <label style="display: block; font-size: 12px; color: #bbb; margin-bottom: 4px;">Confirm Password</label>
+                    <div class="password-toggle-field">
+                        <input type="password" id="headerSignupConfirm" name="signup_password_confirm" minlength="8" maxlength="72" required autocomplete="new-password">
+                        <button type="button" class="password-toggle-button" onclick="toggleHeaderPassword('headerSignupConfirm', this)" aria-label="Show confirm password"><i class="fa-regular fa-eye"></i></button>
+                    </div>
+                </div>
+                <button type="submit" style="width: 100%; background: linear-gradient(135deg, #d4af37, #aa771c); color: #000; border: none; padding: 12px; border-radius: 8px; font-weight: 700; cursor: pointer;">Sign Up</button>
             </form>
+            <p style="margin:16px 0 0; color:#aaa; text-align:center; font-size:13px;">Already have an account? <a href="user_login.php" style="color:#f3d16a; font-weight:700;">Login</a></p>
         </div>
     </div>
 
@@ -406,6 +432,16 @@ $current_script = basename($_SERVER['PHP_SELF']);
 
     function closeModal(modalId) {
         document.getElementById(modalId).style.display = 'none';
+    }
+
+    function toggleHeaderPassword(inputId, button) {
+        const input = document.getElementById(inputId);
+        const icon = button.querySelector('i');
+        const visible = input.type === 'password';
+        input.type = visible ? 'text' : 'password';
+        icon.classList.toggle('fa-eye', !visible);
+        icon.classList.toggle('fa-eye-slash', visible);
+        button.setAttribute('aria-label', visible ? 'Hide password' : 'Show password');
     }
 
     function closeNotification() {
