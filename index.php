@@ -21,15 +21,60 @@ $movie_sections = [
 ];
 $all_movies = [];
 $rating_user_id = (int)($_SESSION['user_id'] ?? 0);
+$wishlist_ids = [];
+$recently_viewed_movies = [];
+$wishlist_csrf = '';
+if ($rating_user_id > 0) {
+    $wishlist_stmt = $conn->prepare('SELECT movie_id FROM user_movie_wishlist WHERE user_id = ?');
+    $wishlist_stmt->bind_param('i', $rating_user_id);
+    $wishlist_stmt->execute();
+    foreach ($wishlist_stmt->get_result()->fetch_all(MYSQLI_ASSOC) as $wishlist_row) {
+        $wishlist_ids[(int)$wishlist_row['movie_id']] = true;
+    }
+    $wishlist_stmt->close();
+    $wishlist_csrf = theaterSessionCsrfToken('wishlist_csrf');
+
+    $recent_stmt = $conn->prepare("SELECT m.*,
+            r.average_rating AS display_rating,
+            COALESCE(r.rating_count, 0) AS rating_count,
+            0 AS booking_count,
+            0 AS user_rated
+        FROM user_recently_viewed v
+        JOIN movies m ON m.id = v.movie_id
+        LEFT JOIN (
+            SELECT movie_id, AVG(rating) AS average_rating, COUNT(*) AS rating_count
+            FROM movie_ratings WHERE is_approved = 1 GROUP BY movie_id
+        ) r ON r.movie_id = m.id
+        WHERE v.user_id = ?
+        ORDER BY v.viewed_at DESC
+        LIMIT 8");
+    $recent_stmt->bind_param('i', $rating_user_id);
+    $recent_stmt->execute();
+    $recent_rows = $recent_stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $recent_stmt->close();
+    $recent_seen = [];
+    foreach ($recent_rows as $recent_movie) {
+        $recent_key = function_exists('mb_strtolower')
+            ? mb_strtolower(preg_replace('/\s+/', ' ', trim((string)$recent_movie['title'])), 'UTF-8')
+            : strtolower(preg_replace('/\s+/', ' ', trim((string)$recent_movie['title'])));
+        if (isset($recent_seen[$recent_key])) {
+            continue;
+        }
+        $recent_seen[$recent_key] = true;
+        $recently_viewed_movies[] = theaterEnrichMovieAssets($conn, $recent_movie);
+    }
+}
 
 $all_movies_result = $conn->query("SELECT m.*,
-    COALESCE(r.average_rating, m.rating, 4.5) AS display_rating,
+    r.average_rating AS display_rating,
     COALESCE(r.rating_count, 0) AS rating_count,
     COALESCE(r.user_rated, 0) AS user_rated,
     COALESCE(b.booking_count, 0) AS booking_count
     FROM movies m
     LEFT JOIN (
-        SELECT movie_id, AVG(rating) AS average_rating, COUNT(*) AS rating_count,
+        SELECT movie_id,
+            AVG(CASE WHEN is_approved = 1 AND review_status = 'approved' THEN rating END) AS average_rating,
+            SUM(CASE WHEN is_approved = 1 AND review_status = 'approved' THEN 1 ELSE 0 END) AS rating_count,
             SUM(CASE WHEN user_id = {$rating_user_id} THEN 1 ELSE 0 END) AS user_rated
         FROM movie_ratings
         GROUP BY movie_id
@@ -151,17 +196,28 @@ usort($top_rated_movies, static function ($first, $second) {
     return $rating_order !== 0 ? $rating_order : $second['rating_count'] <=> $first['rating_count'];
 });
 $top_rated_movies = array_slice($top_rated_movies, 0, 8);
+$recently_added_movies = $all_movies;
+usort($recently_added_movies, static function ($first, $second) {
+    return strtotime((string)($second['created_at'] ?? '')) <=> strtotime((string)($first['created_at'] ?? ''));
+});
+$recently_added_movies = array_slice($recently_added_movies, 0, 8);
 
 $recommended_movies = [];
 if ($rating_user_id > 0) {
-    $preference_stmt = $conn->prepare("SELECT m.genre, COUNT(*) AS preference_count
-        FROM movie_ratings r
-        JOIN movies m ON m.id = r.movie_id
-        WHERE r.user_id = ? AND r.rating >= 4
-        GROUP BY m.genre
-        ORDER BY preference_count DESC, m.genre ASC
+    $preference_stmt = $conn->prepare("SELECT preferences.genre, COUNT(*) AS preference_count
+        FROM (
+            SELECT m.genre
+            FROM movie_ratings r JOIN movies m ON m.id = r.movie_id
+            WHERE r.user_id = ? AND r.rating >= 4 AND r.is_approved = 1 AND r.review_status = 'approved'
+            UNION ALL
+            SELECT m.genre
+            FROM user_movie_wishlist w JOIN movies m ON m.id = w.movie_id
+            WHERE w.user_id = ?
+        ) preferences
+        GROUP BY preferences.genre
+        ORDER BY preference_count DESC, preferences.genre ASC
         LIMIT 1");
-    $preference_stmt->bind_param('i', $rating_user_id);
+    $preference_stmt->bind_param('ii', $rating_user_id, $rating_user_id);
     $preference_stmt->execute();
     $preference = $preference_stmt->get_result()->fetch_assoc();
     $preference_stmt->close();
@@ -178,6 +234,7 @@ if ($rating_user_id > 0) {
             )));
             if ($movie['_display_group'] !== 'previous'
                 && !$movie['user_rated']
+                && empty($wishlist_ids[(int)$movie['id']])
                 && array_intersect($preferred_genres, $movie_genres)) {
                 $recommended_movies[] = $movie;
             }
@@ -199,7 +256,9 @@ $featured_is_previous = $featured_movie && $featured_movie['_display_group'] ===
 $featured_is_today_expired = $featured_movie && !empty($featured_movie['_today_showtimes_passed']);
 $featured_trailer_url = trim((string)($featured_movie['trailer_url'] ?? ''));
 $featured_trailer_video_id = theaterYouTubeVideoId($featured_trailer_url);
-$featured_rating = max(0, min(5, (float)($featured_movie['display_rating'] ?? 4.5)));
+$featured_rating = isset($featured_movie['display_rating']) && $featured_movie['display_rating'] !== null
+    ? max(0, min(5, (float)$featured_movie['display_rating']))
+    : null;
 $featured_release_label = '';
 if (!empty($featured_movie['release_date'])) {
     $featured_release_timestamp = strtotime($featured_movie['release_date']);
@@ -210,6 +269,8 @@ if (!empty($featured_movie['release_date'])) {
 
 // Collect unique genres for filter chips (supports '/' or ',' separators)
 $genres = ['All'];
+$catalog_languages = [];
+$catalog_years = [];
 $all_genres_res = $conn->query("SELECT DISTINCT genre FROM movies WHERE genre IS NOT NULL AND genre != ''");
 if ($all_genres_res) {
     while($g = $all_genres_res->fetch_assoc()) {
@@ -219,6 +280,18 @@ if ($all_genres_res) {
             $trimmed = trim($p);
             if ($trimmed && !in_array($trimmed, $genres)) {
                 $genres[] = $trimmed;
+            }
+            $languages_result = $conn->query("SELECT DISTINCT language FROM movies WHERE language IS NOT NULL AND TRIM(language) <> '' ORDER BY language");
+            if ($languages_result) {
+                while ($language_row = $languages_result->fetch_assoc()) {
+                    $catalog_languages[] = trim((string)$language_row['language']);
+                }
+            }
+            $years_result = $conn->query("SELECT DISTINCT YEAR(release_date) AS release_year FROM movies WHERE release_date IS NOT NULL ORDER BY release_year DESC");
+            if ($years_result) {
+                while ($year_row = $years_result->fetch_assoc()) {
+                    $catalog_years[] = (int)$year_row['release_year'];
+                }
             }
         }
     }
@@ -249,8 +322,12 @@ $featured_poster = $featured_movie
                     <span class="hero-release-badge"><i class="fa-regular fa-calendar"></i> Released <?= htmlspecialchars($featured_release_label) ?></span>
                 <?php endif; ?>
                 <span class="movie-rating-badge">
-                    <span class="movie-rating-stars"><?= theaterRatingStarsHtml($featured_rating) ?></span>
-                    <span><?= number_format($featured_rating, 1) ?>/5 · <?= (int)($featured_movie['rating_count'] ?? 0) ?> ratings</span>
+                    <?php if ($featured_rating !== null): ?>
+                        <span class="movie-rating-stars"><?= theaterRatingStarsHtml($featured_rating) ?></span>
+                        <span><?= number_format($featured_rating, 1) ?>/5 · <?= (int)($featured_movie['rating_count'] ?? 0) ?> reviews</span>
+                    <?php else: ?>
+                        <span class="movie-rating-stars">Not rated yet</span>
+                    <?php endif; ?>
                 </span>
             </div>
 
@@ -262,7 +339,7 @@ $featured_poster = $featured_movie
                     <?= htmlspecialchars($featured_movie['title']) ?>
                 </h1>
                 <p style="color: #b3b3b3; font-size: 15px; line-height: 1.6; margin-bottom: 24px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;">
-                    <?= htmlspecialchars($featured_movie['description'] ?: 'Immerse yourself in breathtaking visuals and cinematic storytelling on our ultra-wide laser screen with Dolby Atmos.') ?>
+                    <?= htmlspecialchars($featured_movie['description'] ?: 'Movie description is not available yet.') ?>
                 </p>
                 <?php if ($featured_is_coming_soon): ?>
                     <p class="hero-preorder-note">Pre-order tickets<?= $featured_release_label ? ' · Releases ' . htmlspecialchars($featured_release_label) : '' ?></p>
@@ -303,8 +380,15 @@ $featured_poster = $featured_movie
             <!-- Live Search Bar -->
             <div class="movie-search-wrap" style="position: relative; min-width: 280px; max-width: 380px; width: 100%;">
                 <i class="fa-solid fa-magnifying-glass" style="position: absolute; left: 16px; top: 50%; transform: translateY(-50%); color: #777;"></i>
-                <input type="text" id="movieSearch" placeholder="Search by title, genre..." aria-label="Search movies by title or genre" style="width: 100%; padding: 12px 16px 12px 42px; background: #141414; border: 1px solid rgba(255,255,255,0.15); color: #fff; border-radius: 30px; outline: none;">
+                <input type="search" id="movieSearch" placeholder="Search by title, genre, or language..." aria-label="Search movies by title, genre, or language" style="width: 100%; padding: 12px 16px 12px 42px; background: #141414; border: 1px solid rgba(255,255,255,0.15); color: #fff; border-radius: 30px; outline: none;">
             </div>
+        </div>
+        <div class="catalog-filter-toolbar" role="group" aria-label="Filter and sort movies">
+            <label>Rating <select id="ratingFilter"><option value="">Any rating</option><option value="4">4+ stars</option><option value="3">3+ stars</option></select></label>
+            <label>Year <select id="yearFilter"><option value="">Any year</option><?php foreach ($catalog_years as $year): ?><option value="<?= (int)$year ?>"><?= (int)$year ?></option><?php endforeach; ?></select></label>
+            <label>Language <select id="languageFilter"><option value="">Any language</option><?php foreach ($catalog_languages as $language): ?><option value="<?= htmlspecialchars($language, ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($language, ENT_QUOTES, 'UTF-8') ?></option><?php endforeach; ?></select></label>
+            <label>Availability <select id="availabilityFilter"><option value="">All movies</option><option value="now_showing">Now Showing</option><option value="coming_soon">Coming Soon</option></select></label>
+            <label>Sort <select id="movieSort"><option value="latest">Latest</option><option value="popular">Popular</option><option value="top-rated">Top Rated</option></select></label>
         </div>
 
         <!-- Filter Chips -->
@@ -319,9 +403,11 @@ $featured_poster = $featured_movie
 
     <?php
     $collection_sections = [
-        ['id' => 'popular', 'title' => 'Popular with moviegoers', 'subtitle' => 'Ranked using real, non-cancelled ticket bookings.', 'movies' => $popular_movies],
-        ['id' => 'top-rated', 'title' => 'Top rated', 'subtitle' => 'Real customer ratings, sorted by audience score.', 'movies' => $top_rated_movies],
+        ['id' => 'popular', 'title' => 'Trending Movies', 'subtitle' => 'Ranked using real, non-cancelled ticket bookings.', 'movies' => $popular_movies],
+        ['id' => 'top-rated', 'title' => 'Top Rated Movies', 'subtitle' => 'Rated using approved customer reviews only.', 'movies' => $top_rated_movies],
         ['id' => 'recommended', 'title' => 'Picked for you', 'subtitle' => 'More films from genres you have rated highly.', 'movies' => $recommended_movies],
+        ['id' => 'recently-viewed', 'title' => 'Recently Viewed', 'subtitle' => 'Your private recent movie history on this account.', 'movies' => $recently_viewed_movies],
+        ['id' => 'recently-added', 'title' => 'Recently Added', 'subtitle' => 'Latest unique movie records added to the catalog.', 'movies' => $recently_added_movies],
     ];
     foreach ($collection_sections as $collection):
         if (!$collection['movies']) {
@@ -340,12 +426,14 @@ $featured_poster = $featured_movie
             <div class="home-collection-grid">
                 <?php foreach ($collection['movies'] as $collection_movie):
                     $collection_poster = theaterMoviePosterUrl($collection_movie);
-                    $collection_rating = max(0, min(5, (float)$collection_movie['display_rating']));
+                    $collection_rating = isset($collection_movie['display_rating'])
+                        ? max(0, min(5, (float)$collection_movie['display_rating']))
+                        : null;
                 ?>
                     <a class="home-collection-card" href="movie.php?id=<?= (int)$collection_movie['id'] ?>">
                         <div class="home-collection-poster">
                             <img src="<?= htmlspecialchars($collection_poster, ENT_QUOTES, 'UTF-8') ?>" alt="<?= htmlspecialchars($collection_movie['title'], ENT_QUOTES, 'UTF-8') ?>" loading="lazy" onerror="this.onerror=null;this.src='assets/images/movie-poster-placeholder.svg'">
-                            <span class="home-collection-score"><i class="fa-solid fa-star"></i> <?= number_format($collection_rating, 1) ?></span>
+                            <span class="home-collection-score"><?= $collection_rating === null ? 'Not rated' : '<i class="fa-solid fa-star"></i> ' . number_format($collection_rating, 1) ?></span>
                             <span class="home-collection-open"><i class="fa-solid fa-arrow-up-right-from-square"></i> View film</span>
                         </div>
                         <div class="home-collection-copy">
@@ -388,7 +476,9 @@ $featured_poster = $featured_movie
                             $is_previous = $display_section['key'] === 'previous';
                             $is_today_expired = !empty($m['_today_showtimes_passed']);
                             $poster = theaterMoviePosterUrl($m);
-                            $rating = max(0, min(5, (float)($m['display_rating'] ?? 4.5)));
+                            $rating = isset($m['display_rating']) && $m['display_rating'] !== null
+                                ? max(0, min(5, (float)$m['display_rating']))
+                                : null;
                             $primary_genre = trim(explode('/', str_replace(',', '/', (string)$m['genre']))[0]);
                             $release_label = '';
                             if (!empty($m['release_date'])) {
@@ -399,8 +489,15 @@ $featured_poster = $featured_movie
                             }
                             $trailer_url = trim((string)($m['trailer_url'] ?? ''));
                             $trailer_video_id = theaterYouTubeVideoId($trailer_url);
+                            $movie_language = trim((string)($m['language'] ?? ''));
+                            $movie_year = !empty($m['release_date']) ? date('Y', strtotime((string)$m['release_date'])) : '';
+                            $movie_status_filter = $is_coming_soon ? 'coming_soon' : ($is_previous ? 'previous' : 'now_showing');
+                            $movie_description = trim((string)($m['description'] ?? ''));
+                            if (strlen($movie_description) > 160) {
+                                $movie_description = substr($movie_description, 0, 157) . '...';
+                            }
                         ?>
-                            <div class="movie-card" data-title="<?= htmlspecialchars(strtolower((string)$m['title']), ENT_QUOTES, 'UTF-8') ?>" data-genre="<?= htmlspecialchars(strtolower((string)$m['genre']), ENT_QUOTES, 'UTF-8') ?>" style="background:#141414; border:1px solid rgba(255,255,255,0.1); border-radius:12px; overflow:hidden; display:flex; flex-direction:column;">
+                            <article class="movie-card premium-movie-card" data-title="<?= htmlspecialchars(mb_strtolower((string)$m['title'], 'UTF-8'), ENT_QUOTES, 'UTF-8') ?>" data-genre="<?= htmlspecialchars(mb_strtolower((string)$m['genre'], 'UTF-8'), ENT_QUOTES, 'UTF-8') ?>" data-language="<?= htmlspecialchars(mb_strtolower($movie_language, 'UTF-8'), ENT_QUOTES, 'UTF-8') ?>" data-rating="<?= $rating === null ? '' : number_format($rating, 1, '.', '') ?>" data-year="<?= htmlspecialchars($movie_year, ENT_QUOTES, 'UTF-8') ?>" data-status="<?= $movie_status_filter ?>" data-popularity="<?= (int)$m['booking_count'] ?>" data-added="<?= htmlspecialchars((string)($m['created_at'] ?? ''), ENT_QUOTES, 'UTF-8') ?>" style="background:#141414; border:1px solid rgba(255,255,255,0.1); border-radius:12px; overflow:hidden; display:flex; flex-direction:column;">
                                 <div class="movie-poster-wrap" style="position:relative; height:360px; overflow:hidden;">
                                     <img class="movie-poster-image" src="<?= htmlspecialchars($poster, ENT_QUOTES, 'UTF-8') ?>" alt="<?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>" style="width:100%; height:100%; object-fit:cover;" onerror="this.onerror=null;this.src='assets/images/movie-poster-placeholder.svg'">
                                     <div style="position:absolute; top:12px; left:12px; right:12px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
@@ -408,10 +505,7 @@ $featured_poster = $featured_movie
                                             <?= $is_previous ? ($is_today_expired ? "TODAY'S SHOWS ENDED" : 'PREVIOUS MOVIE') : ($is_coming_soon ? 'COMING SOON' : 'NOW SHOWING') ?>
                                         </span>
                                         <span class="movie-rating-badge movie-card-rating">
-                                            <span class="movie-rating-stars"><?= theaterRatingStarsHtml($rating) ?></span>
-                                            <span><?= number_format($rating, 1) ?>/5</span>
-                                            <small><?= (int)($m['rating_count'] ?? 0) ?> ratings</small>
-                                        </span>
+                                            <?php if ($rating !== null): ?><span class="movie-rating-stars"><?= theaterRatingStarsHtml($rating) ?></span><span><?= number_format($rating, 1) ?>/5</span><small><?= (int)($m['rating_count'] ?? 0) ?> reviews</small><?php else: ?><span>Not rated</span><?php endif; ?>
                                     </div>
                                     <?php if ($is_coming_soon): ?>
                                         <div class="movie-preorder-ribbon">
@@ -431,9 +525,11 @@ $featured_poster = $featured_movie
                                         <h3 style="font-size:18px; color:#fff; margin-bottom:6px; font-weight:700;"><a class="movie-title-link" href="movie.php?id=<?= (int)$m['id'] ?>"><?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?></a></h3>
                                         <div style="display:flex; align-items:center; gap:8px; font-size:12px; color:#aaa; margin-bottom:10px;">
                                             <span style="color:#ffd700;"><?= htmlspecialchars($primary_genre, ENT_QUOTES, 'UTF-8') ?></span>
-                                            <span>•</span>
+                                            <?php if ($movie_year !== ''): ?><span>· <?= htmlspecialchars($movie_year, ENT_QUOTES, 'UTF-8') ?></span><?php endif; ?>
                                             <span><i class="fa-regular fa-clock"></i> <?= (int)$m['duration'] ?>m</span>
+                                            <?php if (!empty($m['age_rating'])): ?><span><?= htmlspecialchars((string)$m['age_rating'], ENT_QUOTES, 'UTF-8') ?></span><?php endif; ?>
                                         </div>
+                                        <p class="premium-movie-description"><?= htmlspecialchars($movie_description !== '' ? $movie_description : 'Movie description is not available yet.', ENT_QUOTES, 'UTF-8') ?></p>
                                     </div>
 
                                     <div class="movie-price-actions" style="display:flex; justify-content:space-between; align-items:center; border-top:1px solid rgba(255,255,255,0.08); padding-top:12px;">
@@ -459,9 +555,20 @@ $featured_poster = $featured_movie
                                                 <span class="movie-expired-label" aria-disabled="true">Not bookable</span>
                                             <?php endif; ?>
                                         </div>
+                                        <?php if ($rating_user_id > 0): ?>
+                                            <form class="wishlist-card-form" method="post" action="wishlist_action.php">
+                                                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($wishlist_csrf, ENT_QUOTES, 'UTF-8') ?>">
+                                                <input type="hidden" name="movie_id" value="<?= (int)$m['id'] ?>">
+                                                <input type="hidden" name="action" value="toggle">
+                                                <input type="hidden" name="return_to" value="index.php#movies">
+                                                <button type="submit" class="wishlist-toggle <?= isset($wishlist_ids[(int)$m['id']]) ? 'is-saved' : '' ?>" aria-label="<?= isset($wishlist_ids[(int)$m['id']]) ? 'Remove from wishlist' : 'Add to wishlist' ?>" aria-pressed="<?= isset($wishlist_ids[(int)$m['id']]) ? 'true' : 'false' ?>"><i class="<?= isset($wishlist_ids[(int)$m['id']]) ? 'fa-solid' : 'fa-regular' ?> fa-heart"></i></button>
+                                            </form>
+                                        <?php else: ?>
+                                            <button type="button" class="wishlist-toggle" onclick="openAuthPrompt('wishlist.php')" aria-label="Sign in to save movie"><i class="fa-regular fa-heart"></i></button>
+                                        <?php endif; ?>
                                     </div>
                                 </div>
-                            </div>
+                            </article>
                         <?php endforeach; ?>
                     </div>
                 </section>

@@ -20,8 +20,8 @@ if (empty($_SESSION['user_id'])) {
 theaterRequireActiveUser($conn);
 
 $movie_stmt = $conn->prepare("SELECT m.*,
-    COALESCE((SELECT AVG(r.rating) FROM movie_ratings r WHERE r.movie_id = m.id), m.rating, 4.5) AS display_rating,
-    (SELECT COUNT(*) FROM movie_ratings r WHERE r.movie_id = m.id) AS rating_count
+    (SELECT AVG(r.rating) FROM movie_ratings r WHERE r.movie_id = m.id AND r.is_approved = 1 AND r.review_status = 'approved') AS display_rating,
+    (SELECT COUNT(*) FROM movie_ratings r WHERE r.movie_id = m.id AND r.is_approved = 1 AND r.review_status = 'approved') AS rating_count
     FROM movies m WHERE m.id = ?");
 $movie_stmt->bind_param('i', $movie_id);
 $movie_stmt->execute();
@@ -33,13 +33,14 @@ if (!$movie) {
 }
 
 $user_id = (int)$_SESSION['user_id'];
-$current_rating_stmt = $conn->prepare('SELECT rating, review FROM movie_ratings WHERE movie_id = ? AND user_id = ?');
+$current_rating_stmt = $conn->prepare('SELECT rating, review, is_approved FROM movie_ratings WHERE movie_id = ? AND user_id = ?');
 $current_rating_stmt->bind_param('ii', $movie_id, $user_id);
 $current_rating_stmt->execute();
 $current_rating_row = $current_rating_stmt->get_result()->fetch_assoc();
 $current_rating_stmt->close();
 $current_rating = $current_rating_row ? (float)$current_rating_row['rating'] : null;
 $review_text = (string)($current_rating_row['review'] ?? '');
+$review_pending = $current_rating_row && ($current_rating_row['review_status'] ?? 'approved') !== 'approved';
 
 $csrf_token = $_SESSION['movie_rating_csrf'] ?? '';
 if (!is_string($csrf_token) || strlen($csrf_token) !== 64) {
@@ -49,7 +50,7 @@ if (!is_string($csrf_token) || strlen($csrf_token) !== 64) {
 
 $error = '';
 $success = (($_GET['result'] ?? '') === 'success')
-    ? 'Your rating has been saved.'
+    ? 'Your rating and review were submitted for admin approval.'
     : '';
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!hash_equals($csrf_token, (string)($_POST['csrf_token'] ?? ''))) {
@@ -66,9 +67,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $error = 'Choose a rating from 0.5 to 5 stars in half-star steps.';
         } else {
             try {
-                $save_rating_stmt = $conn->prepare("INSERT INTO movie_ratings (movie_id, user_id, rating, review)
-                    VALUES (?, ?, ?, ?)
-                    ON DUPLICATE KEY UPDATE rating = VALUES(rating), review = VALUES(review), updated_at = CURRENT_TIMESTAMP");
+                $save_rating_stmt = $conn->prepare("INSERT INTO movie_ratings (movie_id, user_id, rating, review, is_approved, review_status)
+                    VALUES (?, ?, ?, ?, 0, 'pending')
+                    ON DUPLICATE KEY UPDATE rating = VALUES(rating), review = VALUES(review),
+                        is_approved = 0, review_status = 'pending', updated_at = CURRENT_TIMESTAMP");
                 $save_rating_stmt->bind_param('iids', $movie_id, $user_id, $rating, $submitted_review);
                 $save_rating_stmt->execute();
                 $save_rating_stmt->close();
@@ -81,24 +83,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-$display_rating = max(0, min(5, (float)$movie['display_rating']));
+$display_rating = $movie['display_rating'] !== null
+    ? max(0, min(5, (float)$movie['display_rating']))
+    : null;
 $reviews_stmt = $conn->prepare("SELECT r.rating, r.review, r.updated_at, u.name
     FROM movie_ratings r
     JOIN users u ON u.id = r.user_id
-    WHERE r.movie_id = ? AND r.review IS NOT NULL AND TRIM(r.review) <> ''
+    WHERE r.movie_id = ? AND r.is_approved = 1 AND r.review_status = 'approved'
+      AND r.review IS NOT NULL AND TRIM(r.review) <> ''
     ORDER BY r.updated_at DESC
     LIMIT 12");
 $reviews_stmt->bind_param('i', $movie_id);
 $reviews_stmt->execute();
 $reviews = $reviews_stmt->get_result()->fetch_all(MYSQLI_ASSOC);
 $reviews_stmt->close();
-$poster = trim((string)($movie['poster_url'] ?? ''));
-if ($poster === '') {
-    $poster = trim((string)($movie['poster_image'] ?? ''));
-}
-if ($poster === '') {
-    $poster = 'assets/images/movie-poster-placeholder.svg';
-}
+$poster = theaterMoviePosterUrl($movie);
 include 'includes/header.php';
 ?>
 
@@ -111,9 +110,13 @@ include 'includes/header.php';
                 <p class="rating-eyebrow">CUSTOMER RATING</p>
                 <h1><?= htmlspecialchars($movie['title'], ENT_QUOTES, 'UTF-8') ?></h1>
                 <div class="rating-summary">
-                    <span class="movie-rating-stars"><?= theaterRatingStarsHtml($display_rating) ?></span>
-                    <strong><?= number_format($display_rating, 1) ?>/5</strong>
-                    <span><?= (int)$movie['rating_count'] ?> customer ratings</span>
+                    <?php if ($display_rating !== null): ?>
+                        <span class="movie-rating-stars"><?= theaterRatingStarsHtml($display_rating) ?></span>
+                        <strong><?= number_format($display_rating, 1) ?>/5</strong>
+                        <span><?= (int)$movie['rating_count'] ?> approved reviews</span>
+                    <?php else: ?>
+                        <span>No approved ratings yet</span>
+                    <?php endif; ?>
                 </div>
             </div>
         </div>
@@ -123,6 +126,9 @@ include 'includes/header.php';
         <?php endif; ?>
         <?php if ($error !== ''): ?>
             <div class="alert alert-danger" role="alert"><?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?></div>
+        <?php endif; ?>
+        <?php if ($review_pending): ?>
+            <p class="rating-moderation-note" role="status">Your latest review is awaiting admin approval and is visible only to you until reviewed.</p>
         <?php endif; ?>
 
         <form method="POST" class="rating-form">

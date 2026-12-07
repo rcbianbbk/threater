@@ -279,6 +279,88 @@ function theaterDuplicateMovieTitle($conn, $title, $excludeId = 0) {
     return null;
 }
 
+function theaterSessionCsrfToken($key) {
+    if (session_status() !== PHP_SESSION_ACTIVE || !preg_match('/^[a-zA-Z0-9_]+$/', (string)$key)) {
+        throw new RuntimeException('Unable to create a session security token.');
+    }
+
+    if (!isset($_SESSION[$key]) || !is_string($_SESSION[$key]) || strlen($_SESSION[$key]) !== 64) {
+        $_SESSION[$key] = bin2hex(random_bytes(32));
+    }
+    return $_SESSION[$key];
+}
+
+function theaterVerifySessionCsrfToken($key, $submitted) {
+    $expected = $_SESSION[$key] ?? null;
+    return is_string($key) && is_string($expected) && strlen($expected) === 64
+        && is_string($submitted) && hash_equals($expected, $submitted);
+}
+
+function theaterCreateUserNotification($conn, $userId, $message, $type) {
+    global $notifications_table_available;
+    if (empty($notifications_table_available)) {
+        return false;
+    }
+    $userId = (int)$userId;
+    if ($userId < 1 || trim((string)$message) === '') {
+        throw new InvalidArgumentException('A user and notification message are required.');
+    }
+    $stmt = $conn->prepare('INSERT INTO notifications (user_id, message, type, is_read, created_at) VALUES (?, ?, ?, 0, NOW())');
+    if (!$stmt) {
+        throw new RuntimeException('Unable to prepare a customer notification.');
+    }
+    $stmt->bind_param('iss', $userId, $message, $type);
+    $stmt->execute();
+    $stmt->close();
+    return true;
+}
+
+function theaterLockScreeningSeats($conn, $movieId, $showDate, $showTime, $requestedSeats) {
+    $movieId = (int)$movieId;
+    $movieLock = $conn->prepare('SELECT id FROM movies WHERE id = ? FOR UPDATE');
+    if (!$movieLock) {
+        throw new RuntimeException('Unable to lock the selected movie screening.');
+    }
+    $movieLock->bind_param('i', $movieId);
+    $movieLock->execute();
+    $movieExists = $movieLock->get_result()->num_rows === 1;
+    $movieLock->close();
+    if (!$movieExists) {
+        return ['exists' => false, 'conflicts' => []];
+    }
+
+    $bookings = $conn->prepare("SELECT seat_number FROM bookings
+        WHERE movie_id = ? AND COALESCE(show_date, DATE(booking_date)) = ? AND show_time = ?
+          AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled')
+          AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')
+        FOR UPDATE");
+    if (!$bookings) {
+        throw new RuntimeException('Unable to check current screening availability.');
+    }
+    $bookings->bind_param('iss', $movieId, $showDate, $showTime);
+    $bookings->execute();
+    $result = $bookings->get_result();
+    $bookedSeats = [];
+    while ($row = $result->fetch_assoc()) {
+        foreach (explode(',', (string)$row['seat_number']) as $seat) {
+            $seat = trim($seat);
+            if ($seat !== '') {
+                $bookedSeats[$seat] = true;
+            }
+        }
+    }
+    $bookings->close();
+
+    $conflicts = [];
+    foreach ($requestedSeats as $seat) {
+        $seat = trim((string)$seat);
+        if ($seat !== '' && isset($bookedSeats[$seat])) {
+            $conflicts[] = $seat;
+        }
+    }
+    return ['exists' => true, 'conflicts' => $conflicts];
+}
+
 function theaterRatingStarsHtml($rating) {
     $rating = max(0, min(5, (float)$rating));
     $full_stars = (int)floor($rating);
@@ -638,6 +720,9 @@ $conn->query("CREATE TABLE IF NOT EXISTS movies (
 if (!columnExists($conn, 'movies', 'language')) {
     $conn->query("ALTER TABLE movies ADD COLUMN language VARCHAR(50) DEFAULT NULL");
 }
+if (!columnExists($conn, 'movies', 'age_rating')) {
+    $conn->query("ALTER TABLE movies ADD COLUMN age_rating VARCHAR(10) DEFAULT NULL");
+}
 if (!columnExists($conn, 'movies', 'release_date')) {
     $conn->query("ALTER TABLE movies ADD COLUMN release_date DATE DEFAULT NULL");
 }
@@ -723,6 +808,32 @@ $conn->query("CREATE TABLE IF NOT EXISTS movie_ratings (
 if (!columnExists($conn, 'movie_ratings', 'review')) {
     $conn->query("ALTER TABLE movie_ratings ADD COLUMN review TEXT DEFAULT NULL");
 }
+if (!columnExists($conn, 'movie_ratings', 'is_approved')) {
+    $conn->query("ALTER TABLE movie_ratings ADD COLUMN is_approved TINYINT(1) NOT NULL DEFAULT 1");
+}
+if (!columnExists($conn, 'movie_ratings', 'review_status')) {
+    $conn->query("ALTER TABLE movie_ratings ADD COLUMN review_status VARCHAR(16) NOT NULL DEFAULT 'approved'");
+}
+
+$conn->query("CREATE TABLE IF NOT EXISTS user_movie_wishlist (
+    user_id INT NOT NULL,
+    movie_id INT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, movie_id),
+    INDEX idx_wishlist_movie (movie_id),
+    CONSTRAINT fk_wishlist_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_wishlist_movie FOREIGN KEY (movie_id) REFERENCES movies(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+$conn->query("CREATE TABLE IF NOT EXISTS user_recently_viewed (
+    user_id INT NOT NULL,
+    movie_id INT NOT NULL,
+    viewed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, movie_id),
+    INDEX idx_recently_viewed_user (user_id, viewed_at),
+    CONSTRAINT fk_recently_viewed_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_recently_viewed_movie FOREIGN KEY (movie_id) REFERENCES movies(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 
 $conn->query("UPDATE movies SET trailer_url = NULL
     WHERE LEFT(trailer_url, LENGTH('https://www.youtube.com/results?search_query='))

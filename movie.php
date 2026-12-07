@@ -14,12 +14,12 @@ if (session_status() === PHP_SESSION_NONE) {
 theaterRequireActiveUser($conn);
 
 $movieStmt = $conn->prepare("SELECT m.*,
-    COALESCE(r.average_rating, m.rating, 4.5) AS display_rating,
+    r.average_rating AS display_rating,
     COALESCE(r.rating_count, 0) AS rating_count
     FROM movies m
     LEFT JOIN (
         SELECT movie_id, AVG(rating) AS average_rating, COUNT(*) AS rating_count
-        FROM movie_ratings
+        FROM movie_ratings WHERE is_approved = 1 AND review_status = 'approved'
         GROUP BY movie_id
     ) r ON r.movie_id = m.id
     WHERE m.id = ?
@@ -33,6 +33,15 @@ if (!$movie) {
     exit('This movie could not be found.');
 }
 $movie = theaterEnrichMovieAssets($conn, $movie);
+if (!empty($_SESSION['user_id'])) {
+    $recentViewStmt = $conn->prepare("INSERT INTO user_recently_viewed (user_id, movie_id, viewed_at)
+        VALUES (?, ?, NOW())
+        ON DUPLICATE KEY UPDATE viewed_at = NOW()");
+    $recentUserId = (int)$_SESSION['user_id'];
+    $recentViewStmt->bind_param('ii', $recentUserId, $movieId);
+    $recentViewStmt->execute();
+    $recentViewStmt->close();
+}
 
 $timezone = new DateTimeZone('Asia/Kathmandu');
 $now = new DateTimeImmutable('now', $timezone);
@@ -59,7 +68,20 @@ if ($selectedDate === $today && !$isArchived) {
 }
 
 $poster = theaterMoviePosterUrl($movie);
-$rating = max(0, min(5, (float)$movie['display_rating']));
+$rating = $movie['display_rating'] !== null
+    ? max(0, min(5, (float)$movie['display_rating']))
+    : null;
+$isInWishlist = false;
+$wishlistCsrf = '';
+if (!empty($_SESSION['user_id'])) {
+    $wishlistCheck = $conn->prepare('SELECT 1 FROM user_movie_wishlist WHERE user_id = ? AND movie_id = ? LIMIT 1');
+    $wishlistUserId = (int)$_SESSION['user_id'];
+    $wishlistCheck->bind_param('ii', $wishlistUserId, $movieId);
+    $wishlistCheck->execute();
+    $isInWishlist = $wishlistCheck->get_result()->num_rows === 1;
+    $wishlistCheck->close();
+    $wishlistCsrf = theaterSessionCsrfToken('wishlist_csrf');
+}
 $trailerVideoId = theaterYouTubeVideoId((string)($movie['trailer_url'] ?? ''));
 $genreList = array_values(array_filter(array_map(
     'trim',
@@ -83,9 +105,13 @@ include 'includes/header.php';
                 <p class="home-eyebrow"><span></span> <?= $isUpcoming ? 'COMING SOON' : ($isArchived ? 'FROM THE ARCHIVE' : 'NOW SHOWING') ?></p>
                 <h1><?= htmlspecialchars($movie['title'], ENT_QUOTES, 'UTF-8') ?></h1>
                 <div class="movie-details-rating">
-                    <span class="movie-rating-stars"><?= theaterRatingStarsHtml($rating) ?></span>
-                    <strong><?= number_format($rating, 1) ?><small> / 5</small></strong>
-                    <span><?= (int)$movie['rating_count'] ?> customer ratings</span>
+                    <?php if ($rating !== null): ?>
+                        <span class="movie-rating-stars"><?= theaterRatingStarsHtml($rating) ?></span>
+                        <strong><?= number_format($rating, 1) ?><small> / 5</small></strong>
+                        <span><?= (int)$movie['rating_count'] ?> approved reviews</span>
+                    <?php else: ?>
+                        <span>No customer ratings yet</span>
+                    <?php endif; ?>
                 </div>
                 <div class="movie-details-tags">
                     <?php foreach ($genreList as $genre): ?>
@@ -96,11 +122,22 @@ include 'includes/header.php';
                     <?php endif; ?>
                     <span><i class="fa-regular fa-clock"></i> <?= (int)$movie['duration'] ?> min</span>
                 </div>
-                <p class="movie-details-description"><?= nl2br(htmlspecialchars((string)($movie['description'] ?: 'A cinematic story made for the big screen.'), ENT_QUOTES, 'UTF-8')) ?></p>
+                <p class="movie-details-description"><?= nl2br(htmlspecialchars((string)($movie['description'] ?: 'Movie description is not available yet.'), ENT_QUOTES, 'UTF-8')) ?></p>
                 <?php if (!empty($movie['release_date'])): ?>
                     <p class="movie-details-release"><i class="fa-regular fa-calendar"></i> <?= $isUpcoming ? 'Releases' : 'Released' ?> <?= htmlspecialchars(date('F j, Y', strtotime($movie['release_date'])), ENT_QUOTES, 'UTF-8') ?></p>
                 <?php endif; ?>
                 <div class="movie-details-actions">
+                    <?php if (!empty($_SESSION['user_id'])): ?>
+                        <form method="post" action="wishlist_action.php">
+                            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($wishlistCsrf, ENT_QUOTES, 'UTF-8') ?>">
+                            <input type="hidden" name="movie_id" value="<?= (int)$movieId ?>">
+                            <input type="hidden" name="action" value="toggle">
+                            <input type="hidden" name="return_to" value="movie.php?id=<?= (int)$movieId ?>">
+                            <button class="wishlist-toggle <?= $isInWishlist ? 'is-saved' : '' ?>" type="submit" aria-pressed="<?= $isInWishlist ? 'true' : 'false' ?>"><i class="<?= $isInWishlist ? 'fa-solid' : 'fa-regular' ?> fa-heart"></i> <?= $isInWishlist ? 'Saved' : 'Add to wishlist' ?></button>
+                        </form>
+                    <?php else: ?>
+                        <button class="wishlist-toggle" type="button" onclick="window.location.href='login.php?redirect=<?= rawurlencode('wishlist.php') ?>'"><i class="fa-regular fa-heart"></i> Sign in to save</button>
+                    <?php endif; ?>
                     <?php if ($trailerVideoId !== ''): ?>
                         <button class="btn btn-outline btn-lg" type="button" id="movieTrailerOpen"><i class="fa-solid fa-play"></i> Watch trailer</button>
                     <?php else: ?>
