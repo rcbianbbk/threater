@@ -85,17 +85,9 @@ SET status = 'coming_soon'
 WHERE LOWER(TRIM(status)) IN ('coming soon', 'upcoming', 'pre_order', 'pre-order');
 
 UPDATE movies
-SET trailer_url = CONCAT(
-    'https://www.youtube.com/results?search_query=',
-    REPLACE(
-        REPLACE(
-            REPLACE(CONCAT(title, ' official trailer'), ' ', '+'),
-            ':', '%3A'
-        ),
-        '&', '%26'
-    )
-)
-WHERE trailer_url IS NULL OR TRIM(trailer_url) = '';
+SET trailer_url = NULL
+WHERE LEFT(trailer_url, CHAR_LENGTH('https://www.youtube.com/results?search_query='))
+    = 'https://www.youtube.com/results?search_query=';
 
 SET @account_ddl = IF(
     (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
@@ -193,7 +185,11 @@ SET m.genre = s.genre,
     m.price = s.price,
     m.show_times = s.show_times,
     m.poster_url = s.poster_url,
-    m.trailer_url = COALESCE(NULLIF(s.trailer_url, ''), m.trailer_url),
+    m.trailer_url = CASE
+        WHEN LEFT(m.trailer_url, CHAR_LENGTH('https://www.youtube.com/results?search_query='))
+            = 'https://www.youtube.com/results?search_query=' THEN NULL
+        ELSE m.trailer_url
+    END,
     m.status = s.status;
 
 INSERT INTO movies

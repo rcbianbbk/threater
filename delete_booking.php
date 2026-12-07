@@ -1,4 +1,6 @@
 <?php
+require_once __DIR__ . '/includes/session.php';
+theaterConfigureSession();
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
@@ -6,10 +8,7 @@ if (session_status() === PHP_SESSION_NONE) {
 require_once 'db.php'; // आफ्नो mysqli कनेक्सन ($conn) भएको फाइल
 
 // १. Admin लगइन छ कि छैन जाँच्ने
-$role = $_SESSION['role'] ?? $_SESSION['user_role'] ?? '';
-$isAdmin = !empty($_SESSION['admin_logged_in']) || strtolower((string)$role) === 'admin';
-
-if (!$isAdmin) {
+if (!theaterIsAdminSession()) {
     http_response_code(403);
     die("Access denied: Admin मात्रले यो रेकर्ड डिलिट गर्न सक्छ।");
 }

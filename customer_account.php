@@ -1,9 +1,11 @@
 <?php
+require_once __DIR__ . '/includes/session.php';
+theaterConfigureSession();
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
-if (empty($_SESSION['admin'])) {
+if (!theaterIsAdminSession()) {
     header('Location: admin_login.php');
     exit();
 }

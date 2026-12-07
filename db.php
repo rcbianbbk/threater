@@ -190,6 +190,7 @@ function theaterSafeLocalRedirect($redirect, $fallback = 'index.php') {
 
     if ($redirect === '' || $parts === false || !empty($parts['scheme']) || !empty($parts['host'])
         || strpos($redirect, '\\') !== false || strpos($redirect, '//') === 0
+        || preg_match('/[\x00-\x1F\x7F]/', $redirect)
         || preg_match('~(?:^|/)\.\.(?:/|$)~', (string)($parts['path'] ?? ''))) {
         return $fallback;
     }

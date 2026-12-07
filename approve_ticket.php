@@ -4,6 +4,11 @@ theaterConfigureSession();
 session_start();
 include_once 'db.php'; // Database connection
 
+if (!theaterIsAdminSession()) {
+    header('Location: admin_login.php');
+    exit();
+}
+
 // Check whether the ticket ID was provided in the URL.
 if (!isset($_GET['id'])) {
     echo "Error: Ticket ID (id) is missing in URL!";

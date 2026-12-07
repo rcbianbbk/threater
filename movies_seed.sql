@@ -86,6 +86,11 @@ UPDATE movies
 SET status = 'coming_soon'
 WHERE LOWER(TRIM(status)) = 'coming soon';
 
+UPDATE movies
+SET trailer_url = NULL
+WHERE LEFT(trailer_url, CHAR_LENGTH('https://www.youtube.com/results?search_query='))
+    = 'https://www.youtube.com/results?search_query=';
+
 DROP TEMPORARY TABLE IF EXISTS theater_movie_seed;
 CREATE TEMPORARY TABLE theater_movie_seed (
     title VARCHAR(200) PRIMARY KEY,

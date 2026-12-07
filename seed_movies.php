@@ -1,4 +1,18 @@
 <?php
+require_once __DIR__ . '/includes/session.php';
+theaterConfigureSession();
+
+if (PHP_SAPI !== 'cli') {
+    if (session_status() === PHP_SESSION_NONE) {
+        session_start();
+    }
+
+    if (!theaterIsAdminSession()) {
+        header('Location: admin_login.php');
+        exit();
+    }
+}
+
 include __DIR__ . '/db.php';
 
 $default_show_times = '11:00 AM, 02:30 PM, 06:00 PM, 09:00 PM';
