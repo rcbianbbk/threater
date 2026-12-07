@@ -253,6 +253,7 @@ $featured_movie = $movie_sections['coming_soon'][0]
 $featured_status = strtolower(trim((string)($featured_movie['status'] ?? '')));
 $featured_is_coming_soon = $featured_movie && $featured_movie['_display_group'] === 'coming_soon';
 $featured_is_previous = $featured_movie && $featured_movie['_display_group'] === 'previous';
+$featured_has_showtimes = $featured_movie && trim((string)($featured_movie['show_times'] ?? '')) !== '';
 $featured_is_today_expired = $featured_movie && !empty($featured_movie['_today_showtimes_passed']);
 $featured_trailer_url = trim((string)($featured_movie['trailer_url'] ?? ''));
 $featured_trailer_video_id = theaterYouTubeVideoId($featured_trailer_url);
@@ -349,10 +350,12 @@ $featured_poster = $featured_movie
                 
                 <div class="hero-ctas" style="display: flex; flex-wrap: wrap; gap: 14px; align-items: center;">
                     <a href="movie.php?id=<?= (int)$featured_movie['id'] ?>" class="btn btn-outline btn-lg"><i class="fa-solid fa-circle-info"></i> Movie details</a>
-                    <?php if (!$featured_is_previous): ?>
+                    <?php if (!$featured_is_previous && $featured_has_showtimes): ?>
                         <a href="book.php?movie_id=<?= (int)$featured_movie['id'] ?>" onclick="handleBooking(event, this.href)" class="btn btn-accent btn-lg" style="background: #e50914; color: #fff; border: none; padding: 12px 24px; border-radius: 8px; font-weight: 600; text-decoration: none;">
                             <i class="fa-solid fa-ticket"></i> <?= $featured_is_coming_soon ? 'Pre-Order Tickets' : 'Book Tickets Now' ?> (Rs. <?= number_format((float)$featured_movie['price'], 2) ?>)
                         </a>
+                    <?php elseif (!$featured_is_previous): ?>
+                        <span class="movie-expired-label"><i class="fa-regular fa-clock"></i> Showtimes unavailable</span>
                     <?php else: ?>
                         <span class="movie-expired-label"><i class="fa-solid fa-ban"></i> Booking unavailable</span>
                     <?php endif; ?>
@@ -549,10 +552,12 @@ $featured_poster = $featured_movie
                                             <a href="rate_movie.php?movie_id=<?= (int)$m['id'] ?>" onclick="return handleProtected(event, this.href)" class="movie-review-link" aria-label="Rate <?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>">
                                                 <i class="fa-regular fa-star"></i> Rate
                                             </a>
-                                            <?php if (!$is_previous): ?>
+                                            <?php if (!$is_previous && trim((string)($m['show_times'] ?? '')) !== ''): ?>
                                                 <a class="movie-book-button" href="book.php?movie_id=<?= (int)$m['id'] ?>" onclick="handleBooking(event, this.href)">
                                                     <i class="fa-solid fa-ticket"></i> <?= $is_coming_soon ? 'Pre-Order' : 'Book Tickets' ?>
                                                 </a>
+                                            <?php elseif (!$is_previous): ?>
+                                                <span class="movie-expired-label">Showtimes unavailable</span>
                                             <?php else: ?>
                                                 <span class="movie-expired-label" aria-disabled="true">Not bookable</span>
                                             <?php endif; ?>

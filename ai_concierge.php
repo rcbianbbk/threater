@@ -322,6 +322,15 @@ if ($authenticatedUserId > 0
         mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
         $bookingConnection = new mysqli($host, $user, $pass, $database, $port);
         $bookingConnection->set_charset('utf8mb4');
+        $accountStmt = $bookingConnection->prepare('SELECT account_status FROM users WHERE id = ? LIMIT 1');
+        $accountStmt->bind_param('i', $authenticatedUserId);
+        $accountStmt->execute();
+        $account = $accountStmt->get_result()->fetch_assoc();
+        $accountStmt->close();
+        if (!$account || strtolower(trim((string)$account['account_status'])) !== 'active') {
+            $bookingConnection->close();
+            conciergeRespond(401, ['reply' => 'Sign in with an active customer account to view bookings. / बुकिङ हेर्न सक्रिय ग्राहक खाताबाट लगइन गर्नुहोस्।', 'source' => 'fallback']);
+        }
         $bookingStmt = $bookingConnection->prepare(
             "SELECT b.id, m.title, b.show_date, b.show_time, b.seat_number, b.status, b.payment_status
              FROM bookings b

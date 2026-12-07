@@ -12,7 +12,7 @@ $signupGender = is_string($_POST['gender'] ?? null) ? $_POST['gender'] : '';
     </div>
     <div class="form-group">
         <label class="form-label" for="signupUsername">Username *</label>
-        <input id="signupUsername" type="text" name="username" class="form-control" minlength="3" maxlength="50" pattern="[A-Za-z0-9._-]+" required autocomplete="username" value="<?= $signupOldValue('username') ?>">
+        <input id="signupUsername" type="text" name="username" class="form-control" minlength="3" maxlength="50" pattern="[A-Za-z0-9._\x2D]+" required autocomplete="username" value="<?= $signupOldValue('username') ?>">
         <small>3–50 letters, numbers, dots, underscores, or hyphens.</small>
     </div>
     <div class="form-group">
@@ -21,7 +21,7 @@ $signupGender = is_string($_POST['gender'] ?? null) ? $_POST['gender'] : '';
     </div>
     <div class="form-group">
         <label class="form-label" for="signupPhone">Phone Number *</label>
-        <input id="signupPhone" type="tel" name="phone" class="form-control" minlength="7" maxlength="20" pattern="\+?[0-9][0-9\s().-]{5,19}" required autocomplete="tel" value="<?= $signupOldValue('phone') ?>" placeholder="+977 98XXXXXXXX">
+        <input id="signupPhone" type="tel" name="phone" class="form-control" minlength="7" maxlength="20" pattern="\+?[0-9][0-9\s\(\).\x2D]{5,19}" required autocomplete="tel" value="<?= $signupOldValue('phone') ?>" placeholder="+977 98XXXXXXXX">
     </div>
     <div class="form-group customer-signup-full">
         <label class="form-label" for="signupAddress">Full Address *</label>

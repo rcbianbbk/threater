@@ -58,7 +58,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     $showtimes = array_values(array_filter(array_map(
         'trim',
-        explode(',', $movie['show_times'] ?: '10:30 AM, 02:00 PM, 05:30 PM, 08:45 PM')
+        explode(',', (string)($movie['show_times'] ?? ''))
     )));
     $is_valid_showtime = false;
     foreach ($showtimes as $showtime) {

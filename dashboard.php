@@ -940,7 +940,17 @@ foreach ($movie_report_rows as $movie_report_row) {
 $report_movie_options = $conn->query("SELECT id, title FROM movies ORDER BY title ASC");
 
 /* Data fetching */
-$movies = $conn->query("SELECT * FROM movies ORDER BY id DESC");
+$movies = $conn->query("SELECT m.*,
+    r.average_rating AS approved_rating,
+    COALESCE(r.rating_count, 0) AS approved_rating_count
+    FROM movies m
+    LEFT JOIN (
+        SELECT movie_id, AVG(rating) AS average_rating, COUNT(*) AS rating_count
+        FROM movie_ratings
+        WHERE is_approved = 1 AND review_status = 'approved'
+        GROUP BY movie_id
+    ) r ON r.movie_id = m.id
+    ORDER BY m.id DESC");
 $bookings = $conn->query("
     SELECT b.*, u.name as user_name, u.email as user_email, m.title as movie_title
     FROM bookings b
@@ -1619,7 +1629,7 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
                                     <td style="width:80px;"><img src="<?= $h($poster) ?>" alt="Poster" style="width:50px; height:70px; object-fit:cover; border-radius:8px; border:1px solid var(--pro-border);"></td>
                                     <td>
                                         <strong style="color:#fff; font-size:15px; display:block; font-family:'Outfit',sans-serif;"><?= $h($m['title']) ?></strong>
-                                        <small style="color:#fbbf24; font-weight:600;"><i class="fa-solid fa-star"></i> <?= $h($m['rating'] ?? 4.5) ?> / 5</small>
+                                        <small style="color:#fbbf24; font-weight:600;"><?php if ((int)$m['approved_rating_count'] > 0): ?><i class="fa-solid fa-star"></i> <?= number_format((float)$m['approved_rating'], 1) ?> / 5 · <?= (int)$m['approved_rating_count'] ?> approved reviews<?php else: ?>Not rated yet<?php endif; ?></small>
                                     </td>
                                     <td><span style="background:rgba(99,102,241,.15); color:#818cf8; padding:4px 10px; border-radius:6px; font-size:12px; font-weight:600;"><?= $h($m['genre']) ?></span></td>
                                     <td><span style="font-weight:500;"><?= (int)$m['duration'] ?> Mins</span></td>
@@ -1991,7 +2001,7 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
                 <input type="hidden" name="update_user" value="1">
                 <div class="account-form-grid">
                     <label>Full name<input type="text" name="name" id="edit_customer_name" maxlength="100" required></label>
-                    <label>Username<input type="text" name="username" id="edit_customer_username" minlength="3" maxlength="50" pattern="[A-Za-z0-9._-]+" required></label>
+                    <label>Username<input type="text" name="username" id="edit_customer_username" minlength="3" maxlength="50" pattern="[A-Za-z0-9._\x2D]+" required></label>
                     <label>Email address<input type="email" name="email" id="edit_customer_email" maxlength="100" required></label>
                     <label>Phone<input type="text" name="phone" id="edit_customer_phone" maxlength="20"></label>
                     <label>Role<select name="role" id="edit_customer_role"><option value="member">Customer</option><option value="admin">Admin</option></select></label>

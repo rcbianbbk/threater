@@ -270,7 +270,7 @@ include 'includes/header.php';
                         </div>
                         <div class="form-group">
                             <label class="form-label" for="profileUsername">Username *</label>
-                            <input id="profileUsername" class="form-control" type="text" name="username" minlength="3" maxlength="50" pattern="[A-Za-z0-9._-]+" required value="<?= $escape($user['username'] ?? '') ?>">
+                            <input id="profileUsername" class="form-control" type="text" name="username" minlength="3" maxlength="50" pattern="[A-Za-z0-9._\x2D]+" required value="<?= $escape($user['username'] ?? '') ?>">
                         </div>
                         <div class="form-group">
                             <label class="form-label" for="profileEmail">Email Address *</label>

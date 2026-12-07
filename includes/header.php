@@ -129,7 +129,7 @@ $current_script = basename($_SERVER['PHP_SELF']);
     <link rel="stylesheet" href="assets/css/main.css">
     <?php if(isset($extra_css)) echo $extra_css; ?>
 </head>
-<body style="background-color: #080b12; color: #e5e5e5; font-family: 'Plus Jakarta Sans', sans-serif; margin: 0;">
+<body style="background-color: #08090d; color: #e5e5e5; font-family: 'Plus Jakarta Sans', sans-serif; margin: 0;">
 
     <!-- Dynamic Notification / Announcement Bar -->
     <div id="notification-bar" style="background: linear-gradient(135deg, #d4af37, #aa771c); color: #000; padding: 10px 20px; text-align: center; font-size: 13px; font-weight: 700; position: relative; width: 100%; z-index: 1001; box-shadow: 0 2px 10px rgba(212,175,55,0.3);">

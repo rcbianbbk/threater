@@ -56,10 +56,12 @@ $requestedDate = is_string($_GET['date'] ?? null) ? trim($_GET['date']) : '';
 $selectedDate = theaterIsValidReleaseDate($requestedDate) && $requestedDate >= $minimumDate
     ? $requestedDate
     : $minimumDate;
-$showtimes = array_values(array_filter(array_map(
+$allShowtimes = array_values(array_filter(array_map(
     'trim',
-    explode(',', (string)($movie['show_times'] ?: '10:30 AM, 02:00 PM, 05:30 PM, 08:45 PM'))
+    explode(',', (string)($movie['show_times'] ?? ''))
 )));
+$hasConfiguredShowtimes = count($allShowtimes) > 0;
+$showtimes = $allShowtimes;
 if ($selectedDate === $today && !$isArchived) {
     $showtimes = array_values(array_filter($showtimes, static function ($showtime) use ($now) {
         $passed = theaterShowtimeHasPassed($showtime, $now);
@@ -143,7 +145,11 @@ include 'includes/header.php';
                     <?php else: ?>
                         <span class="movie-trailer-coming">Trailer Coming Soon</span>
                     <?php endif; ?>
-                    <a class="btn btn-primary btn-lg" href="#showtimes"><i class="fa-solid fa-ticket"></i> <?= $isUpcoming ? 'Pre-order tickets' : 'Choose a show' ?></a>
+                    <?php if (!$isArchived && $hasConfiguredShowtimes): ?>
+                        <a class="btn btn-primary btn-lg" href="#showtimes"><i class="fa-solid fa-ticket"></i> <?= $isUpcoming ? 'Pre-order tickets' : 'Choose a show' ?></a>
+                    <?php elseif (!$isArchived): ?>
+                        <span class="movie-trailer-coming">Showtimes unavailable</span>
+                    <?php endif; ?>
                     <a class="movie-details-rate" href="rate_movie.php?movie_id=<?= (int)$movieId ?>"><i class="fa-regular fa-star"></i> Rate this movie</a>
                 </div>
             </div>
@@ -171,7 +177,7 @@ include 'includes/header.php';
             </form>
 
             <?php if (!$showtimes): ?>
-                <div class="movie-details-empty"><i class="fa-regular fa-clock"></i><strong>No showtimes remain for this date.</strong><span>Choose another day to see upcoming screenings.</span></div>
+                <div class="movie-details-empty"><i class="fa-regular fa-clock"></i><strong><?= $hasConfiguredShowtimes ? 'No showtimes remain for this date.' : 'No showtimes are currently listed.' ?></strong><span><?= $hasConfiguredShowtimes ? 'Choose another day to see upcoming screenings.' : 'Please check back later for a confirmed schedule.' ?></span></div>
             <?php else: ?>
                 <form class="movie-showtime-form" method="GET" action="book.php">
                     <input type="hidden" name="movie_id" value="<?= (int)$movieId ?>">
