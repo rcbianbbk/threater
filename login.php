@@ -2,9 +2,9 @@
 require_once __DIR__ . '/includes/session.php';
 theaterConfigureSession();
 session_start();
-include 'db.php';
 
-$redirect = theaterSafeLocalRedirect($_POST['redirect'] ?? $_GET['redirect'] ?? 'index.php');
+$redirect = theaterSafeLocalRedirect($_GET['redirect'] ?? 'index.php');
+$error_code = is_string($_GET['error'] ?? null) ? $_GET['error'] : '';
 $error_messages = [
     'account_suspended' => 'This account has been suspended. Contact the theater administrator for assistance.',
     'account_unavailable' => 'This account is no longer available. Please contact the theater administrator.',
@@ -12,45 +12,17 @@ $error_messages = [
     'user_not_found' => 'No account was found for this email address.',
     'empty_fields' => 'Enter your email address and password to continue.',
 ];
-$error = $error_messages[$_GET['error'] ?? ''] ?? '';
+$error = $error_messages[$error_code] ?? '';
 $success = (($_GET['reset'] ?? '') === 'success')
     ? 'Your password has been updated. Sign in with your new password.'
     : '';
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $email = trim($_POST['email'] ?? '');
-    $password = $_POST['password'] ?? '';
-
-    if (!empty($email) && !empty($password)) {
-        // Look up the user in the users table.
-        $stmt = $conn->prepare("SELECT id, name, password, account_status FROM users WHERE email = ?");
-        $stmt->bind_param("s", $email);
-        $stmt->execute();
-        $result = $stmt->get_result();
-
-        if ($result && $result->num_rows === 1) {
-            $user = $result->fetch_assoc();
-            // Support both hashed and legacy plain-text passwords.
-            if (theaterVerifyAndUpgradePassword($conn, 'users', (int)$user['id'], $password, (string)$user['password'])) {
-                if (strtolower(trim((string)$user['account_status'])) !== 'active') {
-                    $error = 'This account has been suspended. Contact the theater administrator for assistance.';
-                } else {
-                    session_regenerate_id(true);
-                    $_SESSION['user_id'] = $user['id'];
-                    $_SESSION['user_name'] = $user['name'];
-
-                    header("Location: " . $redirect);
-                    exit();
-                }
-            } else {
-                $error = "Incorrect password. Please try again.";
-            }
-        } else {
-            $error = "No account was found for this email address.";
-        }
-        $stmt->close();
-    } else {
-        $error = "Please complete all fields.";
-    }
+if (is_string($_SESSION['success_msg'] ?? null)) {
+    $success = $_SESSION['success_msg'];
+    unset($_SESSION['success_msg']);
+}
+if (isset($_SESSION['user_id'])) {
+    header('Location: ' . $redirect);
+    exit();
 }
 ?>
 <!DOCTYPE html>
@@ -117,7 +89,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             <div class="success-msg" role="status"><i class="fa-solid fa-circle-check"></i> <?= htmlspecialchars($success, ENT_QUOTES, 'UTF-8') ?></div>
         <?php endif; ?>
 
-        <form action="login.php" method="POST">
+        <form action="login_process.php" method="POST">
             <input type="hidden" name="redirect" value="<?= htmlspecialchars($redirect, ENT_QUOTES, 'UTF-8') ?>">
             <div class="form-group">
                 <label>Email Address</label>
@@ -136,7 +108,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         </form>
 
         <div class="back-link">
-            Don't have an account? <a href="register.php?redirect=<?= rawurlencode($redirect) ?>">Sign Up</a> | <a href="index.php">Return to home</a>
+            Don't have an account? <a href="signup.php?redirect=<?= rawurlencode($redirect) ?>">Sign Up</a> | <a href="index.php">Return to home</a>
         </div>
     </div>
 

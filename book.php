@@ -11,7 +11,7 @@ theaterRequireActiveUser($conn);
 
 // User must be logged in to book seats
 if (!isset($_SESSION['user_id'])) {
-    header("Location: user_login.php?redirect=" . urlencode($_SERVER['REQUEST_URI']));
+    header("Location: login.php?redirect=" . rawurlencode($_SERVER['REQUEST_URI']));
     exit();
 }
 

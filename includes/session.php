@@ -20,3 +20,21 @@ function theaterConfigureSession() {
 function theaterIsAdminSession() {
     return ($_SESSION['admin_logged'] ?? false) === true && !empty($_SESSION['admin']);
 }
+
+function theaterSafeLocalRedirect($redirect, $fallback = 'index.php') {
+    if (!is_string($redirect)) {
+        return $fallback;
+    }
+
+    $redirect = trim($redirect);
+    $parts = parse_url($redirect);
+
+    if ($redirect === '' || $parts === false || !empty($parts['scheme']) || !empty($parts['host'])
+        || strpos($redirect, '\\') !== false || strpos($redirect, '//') === 0
+        || preg_match('/[\x00-\x1F\x7F]/', $redirect)
+        || preg_match('~(?:^|/)\.\.(?:/|$)~', (string)($parts['path'] ?? ''))) {
+        return $fallback;
+    }
+
+    return $redirect;
+}

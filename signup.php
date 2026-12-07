@@ -1,6 +1,7 @@
 <?php
 $page_title = "Create Customer Account";
 include 'db.php';
+require_once __DIR__ . '/includes/customer_signup_handler.php';
 
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
@@ -10,41 +11,18 @@ $error = "";
 $redirect = theaterSafeLocalRedirect($_POST['redirect'] ?? $_GET['redirect'] ?? 'index.php');
 
 if (isset($_POST['signup'])) {
-    $name = trim((string)($_POST['name'] ?? ''));
-    $email = strtolower(trim((string)($_POST['email'] ?? '')));
-    $phone = trim($_POST['phone'] ?? '');
-    $password = (string)($_POST['password'] ?? '');
-    $confirm_password = (string)($_POST['confirm_password'] ?? '');
-
-    if ($name === '' || strlen($name) > 100 || !filter_var($email, FILTER_VALIDATE_EMAIL)
-        || strlen($email) > 100 || strlen($phone) > 20) {
-        $error = 'Enter a valid name, email address, and phone number.';
-    } elseif (strlen($password) < 8 || strlen($password) > 72) {
-        $error = 'Password must be between 8 and 72 characters long.';
-    } elseif (!hash_equals($password, $confirm_password)) {
-        $error = 'The passwords do not match.';
+    try {
+        $registration = theaterCreateCustomerAccount($conn, $_POST, $_FILES);
+        $error = $registration['error'];
+    } catch (mysqli_sql_exception $exception) {
+        error_log('Customer registration failed: ' . $exception->getMessage());
+        $error = 'Registration could not be completed. Please try again.';
     }
 
     if ($error === '') {
-        $check = $conn->prepare("SELECT id FROM users WHERE email = ?");
-        $check->bind_param("s", $email);
-        $check->execute();
-        if ($check->get_result()->num_rows > 0) {
-            $error = "This email address is already registered. Please sign in.";
-        } else {
-            $hashed_pass = password_hash($password, PASSWORD_DEFAULT);
-            $username = theaterGenerateUsername($conn, $email);
-            $stmt = $conn->prepare("INSERT INTO users (name, username, email, phone, password, is_verified) VALUES (?, ?, ?, ?, ?, 1)");
-            $stmt->bind_param("sssss", $name, $username, $email, $phone, $hashed_pass);
-
-            if ($stmt->execute()) {
-                $_SESSION['success_msg'] = "Account successfully registered! Please sign in.";
-                header("Location: user_login.php?redirect=" . rawurlencode($redirect));
-                exit();
-            } else {
-                $error = "Registration failed! Please try again.";
-            }
-        }
+        $_SESSION['success_msg'] = 'Account successfully registered! Please sign in.';
+        header("Location: login.php?redirect=" . rawurlencode($redirect));
+        exit();
     }
 }
 ?>
@@ -63,7 +41,7 @@ if (isset($_POST['signup'])) {
 </head>
 <body style="display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 20px;">
 
-    <div class="glass-card" style="width: 100%; max-width: 460px; padding: 40px 35px;">
+    <div class="glass-card customer-signup-card" style="width: 100%; max-width: 800px; padding: 40px 35px;">
         
         <div style="text-align: center; margin-bottom: 28px;">
             <a href="index.php" class="brand-logo" style="justify-content: center; margin-bottom: 12px;">
@@ -80,38 +58,9 @@ if (isset($_POST['signup'])) {
             </div>
         <?php endif; ?>
 
-        <form method="POST">
+        <form method="POST" enctype="multipart/form-data">
             <input type="hidden" name="redirect" value="<?= htmlspecialchars($redirect, ENT_QUOTES, 'UTF-8') ?>">
-            <div class="form-group">
-                <label class="form-label"><i class="fa-regular fa-user"></i> Full Name</label>
-                <input type="text" name="name" class="form-control" placeholder="e.g. Alex Johnson" required autofocus>
-            </div>
-
-            <div class="form-group">
-                <label class="form-label"><i class="fa-regular fa-envelope"></i> Email Address</label>
-                <input type="email" name="email" class="form-control" placeholder="alex@example.com" required>
-            </div>
-
-            <div class="form-group">
-                <label class="form-label"><i class="fa-solid fa-phone"></i> Phone Number (Optional)</label>
-                <input type="text" name="phone" class="form-control" placeholder="+977 98XXXXXXXX">
-            </div>
-
-            <div class="form-group">
-                <label class="form-label"><i class="fa-solid fa-lock"></i> Password</label>
-                <div class="password-toggle-field">
-                    <input type="password" id="signupPassword" name="password" class="form-control" placeholder="At least 8 characters" minlength="8" maxlength="72" autocomplete="new-password" required>
-                    <button type="button" class="password-toggle-button" onclick="toggleSignupPassword('signupPassword', this)" aria-label="Show password"><i class="fa-regular fa-eye"></i></button>
-                </div>
-            </div>
-
-            <div class="form-group">
-                <label class="form-label"><i class="fa-solid fa-lock"></i> Confirm Password</label>
-                <div class="password-toggle-field">
-                    <input type="password" id="signupConfirmPassword" name="confirm_password" class="form-control" placeholder="Re-enter your password" minlength="8" maxlength="72" autocomplete="new-password" required>
-                    <button type="button" class="password-toggle-button" onclick="toggleSignupPassword('signupConfirmPassword', this)" aria-label="Show confirm password"><i class="fa-regular fa-eye"></i></button>
-                </div>
-            </div>
+            <?php include __DIR__ . '/includes/customer_signup_fields.php'; ?>
 
             <button type="submit" name="signup" class="btn btn-primary btn-lg" style="width: 100%; margin-top: 10px;">
                 <i class="fa-solid fa-user-plus"></i> Create Customer Account
@@ -119,7 +68,7 @@ if (isset($_POST['signup'])) {
         </form>
 
         <div style="text-align: center; margin-top: 25px; padding-top: 20px; border-top: 1px solid var(--border-color); font-size: 14px; color: var(--text-muted);">
-            Already have an account? <a href="user_login.php?redirect=<?= rawurlencode($redirect) ?>" style="color: var(--accent); font-weight: 700;">Login</a>
+            Already have an account? <a href="login.php?redirect=<?= rawurlencode($redirect) ?>" style="color: var(--accent); font-weight: 700;">Login</a>
         </div>
 
         <div style="text-align: center; margin-top: 15px;">
@@ -129,16 +78,6 @@ if (isset($_POST['signup'])) {
         </div>
     </div>
 
-    <script>
-    function toggleSignupPassword(inputId, button) {
-        const input = document.getElementById(inputId);
-        const icon = button.querySelector('i');
-        const visible = input.type === 'password';
-        input.type = visible ? 'text' : 'password';
-        icon.classList.toggle('fa-eye', !visible);
-        icon.classList.toggle('fa-eye-slash', visible);
-        button.setAttribute('aria-label', visible ? 'Hide password' : 'Show password');
-    }
-    </script>
+    <script defer src="assets/js/password-toggle.js"></script>
 </body>
 </html>

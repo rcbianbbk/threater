@@ -359,9 +359,11 @@ if (isset($_POST['delete_user'])) {
         $archived_booking_stmt->bind_param("i", $user_id);
         $archived_booking_stmt->execute();
 
-        $notification_stmt = $conn->prepare("DELETE FROM notifications WHERE user_id = ?");
-        $notification_stmt->bind_param("i", $user_id);
-        $notification_stmt->execute();
+        if ($notifications_table_available) {
+            $notification_stmt = $conn->prepare("DELETE FROM notifications WHERE user_id = ?");
+            $notification_stmt->bind_param("i", $user_id);
+            $notification_stmt->execute();
+        }
 
         $delete_stmt = $conn->prepare("DELETE FROM users WHERE id = ?");
         $delete_stmt->bind_param("i", $user_id);

@@ -10,14 +10,12 @@ if (session_status() === PHP_SESSION_NONE) {
 include_once __DIR__ . '/../db.php';
 theaterRequireActiveUser($conn);
 
-$admin_login_error = "";
-$user_login_error = "";
-$user_signup_error = "";
+$signup_redirect = theaterSafeLocalRedirect($_SERVER['REQUEST_URI'] ?? 'index.php');
 
 // Handle AJAX Request to Mark Notifications as Read & Set Count to 0
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'mark_notifications_read') {
     header('Content-Type: application/json');
-    if (isset($_SESSION['user_id'])) {
+    if ($notifications_table_available && isset($_SESSION['user_id'])) {
         $uid = intval($_SESSION['user_id']);
         $stmt = $conn->prepare("UPDATE notifications SET is_read = 1 WHERE user_id = ? AND is_read = 0");
         if ($stmt) {
@@ -31,101 +29,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     exit();
 }
 
-// 1. Handle Admin Quick Login
+// Legacy popup submissions route to the dedicated authentication pages.
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['popup_admin_login'])) {
-    $username = trim($_POST['admin_username'] ?? '');
-    $password = (string)($_POST['admin_password'] ?? '');
-
-    $admin = theaterAuthenticateAdmin($conn, $username, $password);
-    if ($admin) {
-        session_regenerate_id(true);
-        $_SESSION['admin'] = $admin['username'];
-        $_SESSION['admin_logged'] = true;
-        $_SESSION['admin_user'] = $admin['username'];
-        if ($admin['user_id'] > 0) {
-            $_SESSION['admin_user_id'] = $admin['user_id'];
-        } else {
-            unset($_SESSION['admin_user_id']);
-        }
-        header("Location: dashboard.php");
-        exit();
-    } else {
-        $admin_login_error = "Invalid admin credentials.";
-    }
+    header('Location: admin_login.php');
+    exit();
 }
 
-// 2. Handle Client Quick Login
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['popup_user_login'])) {
-    $email = trim($_POST['user_email'] ?? '');
-    $password = (string)($_POST['user_password'] ?? '');
-
-    $stmt = $conn->prepare("SELECT * FROM users WHERE email = ?");
-    if ($stmt) {
-        $stmt->bind_param("s", $email);
-        $stmt->execute();
-        $res = $stmt->get_result();
-        if ($res && $res->num_rows > 0) {
-            $user = $res->fetch_assoc();
-            if (theaterVerifyAndUpgradePassword($conn, 'users', (int)$user['id'], $password, (string)$user['password'])) {
-                if (strtolower(trim((string)$user['account_status'])) !== 'active') {
-                    $user_login_error = "This account has been suspended. Contact the theater administrator for assistance.";
-                } else {
-                    session_regenerate_id(true);
-                    $_SESSION['user_id'] = $user['id'];
-                    $_SESSION['user_name'] = $user['name'];
-                    header("Location: " . $_SERVER['PHP_SELF']);
-                    exit();
-                }
-            } else {
-                $user_login_error = "Invalid password!";
-            }
-        } else {
-            $user_login_error = "Email not found!";
-        }
-    }
+    header('Location: login.php?redirect=' . rawurlencode($signup_redirect));
+    exit();
 }
 
-// 3. Handle Client Quick Signup with Location
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['popup_user_signup'])) {
-    $name = trim($_POST['signup_name'] ?? '');
-    $email = trim($_POST['signup_email'] ?? '');
-    $location = trim($_POST['signup_location'] ?? '');
-    $password = (string)($_POST['signup_password'] ?? '');
-    $confirm_password = (string)($_POST['signup_password_confirm'] ?? '');
-
-    if ($name === '' || strlen($name) > 100 || !filter_var($email, FILTER_VALIDATE_EMAIL)
-        || strlen($email) > 100 || $location === '' || strlen($location) > 255
-        || strlen($password) < 8 || strlen($password) > 72) {
-        $user_signup_error = 'Enter valid details and a password between 8 and 72 characters.';
-    } elseif (!hash_equals($password, $confirm_password)) {
-        $user_signup_error = 'The passwords do not match.';
-    }
-
-    if ($user_signup_error === '') {
-        $check = $conn->prepare("SELECT id FROM users WHERE email = ?");
-        $check->bind_param("s", $email);
-        $check->execute();
-        $check->store_result();
-        if ($check->num_rows > 0) {
-            $user_signup_error = "Email already registered!";
-        } else {
-            $hashed_password = password_hash($password, PASSWORD_DEFAULT);
-            $username = theaterGenerateUsername($conn, $email);
-            $stmt = $conn->prepare("INSERT INTO users (name, username, email, location, password) VALUES (?, ?, ?, ?, ?)");
-            if ($stmt) {
-                $stmt->bind_param("sssss", $name, $username, $email, $location, $hashed_password);
-                if ($stmt->execute()) {
-                    session_regenerate_id(true);
-                    $_SESSION['user_id'] = $stmt->insert_id;
-                    $_SESSION['user_name'] = $name;
-                    header("Location: " . $_SERVER['PHP_SELF']);
-                    exit();
-                } else {
-                    $user_signup_error = "Registration failed. Try again.";
-                }
-            }
-        }
-    }
+    header('Location: signup.php?redirect=' . rawurlencode($signup_redirect));
+    exit();
 }
 
 $current_user = null;
@@ -144,11 +61,13 @@ if (isset($_SESSION['user_id'])) {
 
 // Fetch Dynamic Announcement Bar message
 $announcement_message = "";
-$ann_stmt = $conn->prepare("SELECT message FROM notifications WHERE user_id IS NULL ORDER BY id DESC LIMIT 1");
-$ann_stmt->execute();
-$ann_row = $ann_stmt->get_result()->fetch_assoc();
-if ($ann_row) {
-    $announcement_message = trim((string)($ann_row['message'] ?? ''));
+if ($notifications_table_available) {
+    $ann_stmt = $conn->prepare("SELECT message FROM notifications WHERE user_id IS NULL ORDER BY id DESC LIMIT 1");
+    $ann_stmt->execute();
+    $ann_row = $ann_stmt->get_result()->fetch_assoc();
+    if ($ann_row) {
+        $announcement_message = trim((string)($ann_row['message'] ?? ''));
+    }
 }
 if ($announcement_message === '') {
     $announcement_message = "🎬 New movies have arrived! Book your favorite seats today and enjoy a special offer.";
@@ -157,7 +76,7 @@ if ($announcement_message === '') {
 // Fetch User Notifications & Unread Count for Bell Dropdown
 $user_notifications = [];
 $unread_count = 0;
-if ($current_user) {
+if ($notifications_table_available && $current_user) {
     $uid = intval($current_user['id']);
     $notif_stmt = $conn->prepare("SELECT * FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 10");
     $notif_stmt->bind_param("i", $uid);
@@ -226,9 +145,9 @@ $current_script = basename($_SERVER['PHP_SELF']);
                     <span>CINE</span><span style="color: #d4af37;">PREMIERE</span>
                 </a>
                 
-                <button type="button" onclick="openModal('adminLoginModal')" title="Admin Portal" style="background: transparent; border: none; color: rgba(212, 175, 55, 0.4); font-size: 13px; cursor: pointer; transition: 0.3s; padding: 4px;" onmouseover="this.style.color='#d4af37'" onmouseout="this.style.color='rgba(212, 175, 55, 0.4)'">
+                <a href="admin_login.php" title="Admin Portal" style="background: transparent; border: none; color: rgba(212, 175, 55, 0.4); font-size: 13px; cursor: pointer; transition: 0.3s; padding: 4px;" onmouseover="this.style.color='#d4af37'" onmouseout="this.style.color='rgba(212, 175, 55, 0.4)'">
                     <i class="fa-solid fa-shield-halved"></i>
-                </button>
+                </a>
             </div>
 
             <ul class="nav-menu" style="display: flex; gap: 12px; list-style: none; align-items: center; margin: 0; padding: 0;">
@@ -312,7 +231,7 @@ $current_script = basename($_SERVER['PHP_SELF']);
                         <i class="fa-solid fa-power-off"></i>
                     </a>
                 <?php else: ?>
-                    <a href="user_login.php" style="color: #fff; background: transparent; border: 1px solid rgba(255,255,255,0.15); padding: 8px 18px; border-radius: 30px; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; transition: 0.3s;">
+                    <a href="login.php" style="color: #fff; background: transparent; border: 1px solid rgba(255,255,255,0.15); padding: 8px 18px; border-radius: 30px; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; transition: 0.3s;">
                         <i class="fa-solid fa-user" style="color: #d4af37;"></i> Login
                     </a>
                     <a href="signup.php" style="background: linear-gradient(135deg, #d4af37, #aa771c); color: #000; border: none; padding: 8px 20px; border-radius: 30px; font-size: 13px; font-weight: 700; box-shadow: 0 4px 15px rgba(212,175,55,0.35); transition: 0.3s;">
@@ -323,127 +242,7 @@ $current_script = basename($_SERVER['PHP_SELF']);
         </nav>
     </header>
 
-    <!-- Modals -->
-    <div id="adminLoginModal" style="display: <?= !empty($admin_login_error) ? 'flex' : 'none' ?>; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 99999; align-items: center; justify-content: center; backdrop-filter: blur(8px);">
-        <div style="width: 100%; max-width: 400px; background: #121212; border: 1px solid rgba(212,175,55,0.4); border-radius: 14px; padding: 30px; position: relative;">
-            <button type="button" onclick="closeModal('adminLoginModal')" style="position: absolute; top: 15px; right: 15px; background: transparent; border: none; color: #aaa; font-size: 18px; cursor: pointer;"><i class="fa-solid fa-xmark"></i></button>
-            <div style="text-align: center; margin-bottom: 24px;">
-                <i class="fa-solid fa-shield-halved" style="font-size: 36px; color: #d4af37; margin-bottom: 10px;"></i>
-                <h3 style="font-family: 'Cinzel', serif; color: #fff; margin: 0; font-size: 20px;">Admin Portal</h3>
-            </div>
-            <?php if(!empty($admin_login_error)): ?>
-                <div style="background: rgba(255,82,82,0.1); border: 1px solid rgba(255,82,82,0.3); color: #ff5252; padding: 10px; border-radius: 6px; font-size: 13px; margin-bottom: 15px; text-align: center;"><?= htmlspecialchars($admin_login_error) ?></div>
-            <?php endif; ?>
-            <form method="POST" action="">
-                <input type="hidden" name="popup_admin_login" value="1">
-                <div style="margin-bottom: 16px;">
-                    <label style="display: block; font-size: 12px; color: #bbb; margin-bottom: 6px;">Username</label>
-                    <input type="text" name="admin_username" required style="width: 100%; padding: 10px 14px; background: #1a1a1a; border: 1px solid rgba(255,255,255,0.15); color: #fff; border-radius: 8px; box-sizing: border-box;">
-                </div>
-                <div style="margin-bottom: 24px;">
-                    <label style="display: block; font-size: 12px; color: #bbb; margin-bottom: 6px;">Password</label>
-                    <input type="password" name="admin_password" required style="width: 100%; padding: 10px 14px; background: #1a1a1a; border: 1px solid rgba(255,255,255,0.15); color: #fff; border-radius: 8px; box-sizing: border-box;">
-                </div>
-                <button type="submit" style="width: 100%; background: linear-gradient(135deg, #d4af37, #aa771c); color: #000; border: none; padding: 12px; border-radius: 8px; font-weight: 700; cursor: pointer;">Authenticate</button>
-            </form>
-        </div>
-    </div>
-
-    <div id="userLoginModal" style="display: <?= !empty($user_login_error) ? 'flex' : 'none' ?>; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 99999; align-items: center; justify-content: center; backdrop-filter: blur(8px);">
-        <div style="width: 100%; max-width: 400px; background: #121212; border: 1px solid rgba(212,175,55,0.4); border-radius: 14px; padding: 30px; position: relative;">
-            <button type="button" onclick="closeModal('userLoginModal')" style="position: absolute; top: 15px; right: 15px; background: transparent; border: none; color: #aaa; font-size: 18px; cursor: pointer;"><i class="fa-solid fa-xmark"></i></button>
-            <div style="text-align: center; margin-bottom: 24px;">
-                <i class="fa-solid fa-user-circle" style="font-size: 36px; color: #d4af37; margin-bottom: 10px;"></i>
-                <h3 style="font-family: 'Cinzel', serif; color: #fff; margin: 0; font-size: 20px;">Client Login</h3>
-            </div>
-            <?php if(!empty($user_login_error)): ?>
-                <div style="background: rgba(255,82,82,0.1); border: 1px solid rgba(255,82,82,0.3); color: #ff5252; padding: 10px; border-radius: 6px; font-size: 13px; margin-bottom: 15px; text-align: center;"><?= htmlspecialchars($user_login_error) ?></div>
-            <?php endif; ?>
-            <form method="POST" action="">
-                <input type="hidden" name="popup_user_login" value="1">
-                <div style="margin-bottom: 16px;">
-                    <label style="display: block; font-size: 12px; color: #bbb; margin-bottom: 6px;">Email Address</label>
-                    <input type="email" name="user_email" required style="width: 100%; padding: 10px 14px; background: #1a1a1a; border: 1px solid rgba(255,255,255,0.15); color: #fff; border-radius: 8px; box-sizing: border-box;">
-                </div>
-                <div style="margin-bottom: 24px;">
-                    <label style="display: block; font-size: 12px; color: #bbb; margin-bottom: 6px;">Password</label>
-                    <input type="password" name="user_password" required style="width: 100%; padding: 10px 14px; background: #1a1a1a; border: 1px solid rgba(255,255,255,0.15); color: #fff; border-radius: 8px; box-sizing: border-box;">
-                    <div style="margin-top:8px; text-align:right; font-size:12px;">
-                        <a href="forgot_password.php" style="color:#d4af37; font-weight:600;">Forgot password?</a>
-                    </div>
-                </div>
-                <button type="submit" style="width: 100%; background: linear-gradient(135deg, #d4af37, #aa771c); color: #000; border: none; padding: 12px; border-radius: 8px; font-weight: 700; cursor: pointer;">Login</button>
-            </form>
-            <p style="margin:16px 0 0; color:#aaa; text-align:center; font-size:13px;">Don't have an account? <a href="signup.php" style="color:#f3d16a; font-weight:700;">Sign Up</a></p>
-        </div>
-    </div>
-
-    <div id="userSignupModal" style="display: <?= !empty($user_signup_error) ? 'flex' : 'none' ?>; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 99999; align-items: center; justify-content: center; backdrop-filter: blur(8px);">
-        <div style="width: 100%; max-width: 400px; background: #121212; border: 1px solid rgba(212,175,55,0.4); border-radius: 14px; padding: 30px; position: relative;">
-            <button type="button" onclick="closeModal('userSignupModal')" style="position: absolute; top: 15px; right: 15px; background: transparent; border: none; color: #aaa; font-size: 18px; cursor: pointer;"><i class="fa-solid fa-xmark"></i></button>
-            <div style="text-align: center; margin-bottom: 24px;">
-                <i class="fa-solid fa-user-plus" style="font-size: 36px; color: #d4af37; margin-bottom: 10px;"></i>
-                <h3 style="font-family: 'Cinzel', serif; color: #fff; margin: 0; font-size: 20px;">VIP Registration</h3>
-            </div>
-            <?php if(!empty($user_signup_error)): ?>
-                <div style="background: rgba(255,82,82,0.1); border: 1px solid rgba(255,82,82,0.3); color: #ff5252; padding: 10px; border-radius: 6px; font-size: 13px; margin-bottom: 15px; text-align: center;"><?= htmlspecialchars($user_signup_error) ?></div>
-            <?php endif; ?>
-            <form method="POST" action="">
-                <input type="hidden" name="popup_user_signup" value="1">
-                <div style="margin-bottom: 12px;">
-                    <label style="display: block; font-size: 12px; color: #bbb; margin-bottom: 4px;">Full Name</label>
-                    <input type="text" name="signup_name" required style="width: 100%; padding: 10px 14px; background: #1a1a1a; border: 1px solid rgba(255,255,255,0.15); color: #fff; border-radius: 8px; box-sizing: border-box;">
-                </div>
-                <div style="margin-bottom: 12px;">
-                    <label style="display: block; font-size: 12px; color: #bbb; margin-bottom: 4px;">Email Address</label>
-                    <input type="email" name="signup_email" required style="width: 100%; padding: 10px 14px; background: #1a1a1a; border: 1px solid rgba(255,255,255,0.15); color: #fff; border-radius: 8px; box-sizing: border-box;">
-                </div>
-                <div style="margin-bottom: 12px;">
-                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-                        <label style="font-size: 12px; color: #bbb;">Location / City</label>
-                        <button type="button" onclick="detectLocation()" style="background: none; border: none; color: #d4af37; font-size: 11px; cursor: pointer; text-decoration: underline;"><i class="fa-solid fa-location-crosshairs"></i> Detect My Location</button>
-                    </div>
-                    <input type="text" id="signup_location" name="signup_location" required placeholder="Detecting or enter location" style="width: 100%; padding: 10px 14px; background: #1a1a1a; border: 1px solid rgba(255,255,255,0.15); color: #fff; border-radius: 8px; box-sizing: border-box;">
-                </div>
-                <div style="margin-bottom: 12px;">
-                    <label style="display: block; font-size: 12px; color: #bbb; margin-bottom: 4px;">Password</label>
-                    <div class="password-toggle-field">
-                        <input type="password" id="headerSignupPassword" name="signup_password" minlength="8" maxlength="72" required autocomplete="new-password">
-                        <button type="button" class="password-toggle-button" onclick="toggleHeaderPassword('headerSignupPassword', this)" aria-label="Show password"><i class="fa-regular fa-eye"></i></button>
-                    </div>
-                </div>
-                <div style="margin-bottom: 20px;">
-                    <label style="display: block; font-size: 12px; color: #bbb; margin-bottom: 4px;">Confirm Password</label>
-                    <div class="password-toggle-field">
-                        <input type="password" id="headerSignupConfirm" name="signup_password_confirm" minlength="8" maxlength="72" required autocomplete="new-password">
-                        <button type="button" class="password-toggle-button" onclick="toggleHeaderPassword('headerSignupConfirm', this)" aria-label="Show confirm password"><i class="fa-regular fa-eye"></i></button>
-                    </div>
-                </div>
-                <button type="submit" style="width: 100%; background: linear-gradient(135deg, #d4af37, #aa771c); color: #000; border: none; padding: 12px; border-radius: 8px; font-weight: 700; cursor: pointer;">Sign Up</button>
-            </form>
-            <p style="margin:16px 0 0; color:#aaa; text-align:center; font-size:13px;">Already have an account? <a href="user_login.php" style="color:#f3d16a; font-weight:700;">Login</a></p>
-        </div>
-    </div>
-
     <script>
-    function openModal(modalId) {
-        document.getElementById(modalId).style.display = 'flex';
-    }
-
-    function closeModal(modalId) {
-        document.getElementById(modalId).style.display = 'none';
-    }
-
-    function toggleHeaderPassword(inputId, button) {
-        const input = document.getElementById(inputId);
-        const icon = button.querySelector('i');
-        const visible = input.type === 'password';
-        input.type = visible ? 'text' : 'password';
-        icon.classList.toggle('fa-eye', !visible);
-        icon.classList.toggle('fa-eye-slash', visible);
-        button.setAttribute('aria-label', visible ? 'Hide password' : 'Show password');
-    }
-
     function closeNotification() {
         const notifBar = document.getElementById('notification-bar');
         if (notifBar) {
@@ -494,58 +293,6 @@ $current_script = basename($_SERVER['PHP_SELF']);
         }
     });
 
-    window.addEventListener('DOMContentLoaded', (event) => {
-        const locationInput = document.getElementById('signup_location');
-        if (locationInput && navigator.geolocation) {
-            locationInput.value = "Requesting location permission...";
-            navigator.geolocation.getCurrentPosition(
-                async function(position) {
-                    const lat = position.coords.latitude;
-                    const lon = position.coords.longitude;
-                    try {
-                        const response = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}`);
-                        const data = await response.json();
-                        const address = data.address;
-                        const city = address.city || address.town || address.village || address.state || "Unknown City";
-                        locationInput.value = city;
-                    } catch (error) {
-                        locationInput.value = `Lat: ${lat.toFixed(2)}, Lon: ${lon.toFixed(2)}`;
-                    }
-                },
-                function(error) {
-                    locationInput.value = "";
-                },
-                { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
-            );
-        }
-    });
-
-    function detectLocation() {
-        const locationInput = document.getElementById('signup_location');
-        if (navigator.geolocation) {
-            locationInput.value = "Detecting location...";
-            navigator.geolocation.getCurrentPosition(
-                async function(position) {
-                    const lat = position.coords.latitude;
-                    const lon = position.coords.longitude;
-                    try {
-                        const response = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}`);
-                        const data = await response.json();
-                        const address = data.address;
-                        const city = address.city || address.town || address.village || address.state || "Unknown City";
-                        locationInput.value = city;
-                    } catch (error) {
-                        locationInput.value = `Lat: ${lat.toFixed(2)}, Lon: ${lon.toFixed(2)}`;
-                    }
-                },
-                function(error) {
-                    alert("Location access denied or unavailable.");
-                    locationInput.value = "";
-                },
-                { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
-            );
-        }
-    }
     </script>
 </body>
 </html>

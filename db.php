@@ -184,20 +184,6 @@ function theaterVerifyAndUpgradePassword($conn, $table, $id, $password, $stored_
     return true;
 }
 
-function theaterSafeLocalRedirect($redirect, $fallback = 'index.php') {
-    $redirect = trim((string)$redirect);
-    $parts = parse_url($redirect);
-
-    if ($redirect === '' || $parts === false || !empty($parts['scheme']) || !empty($parts['host'])
-        || strpos($redirect, '\\') !== false || strpos($redirect, '//') === 0
-        || preg_match('/[\x00-\x1F\x7F]/', $redirect)
-        || preg_match('~(?:^|/)\.\.(?:/|$)~', (string)($parts['path'] ?? ''))) {
-        return $fallback;
-    }
-
-    return $redirect;
-}
-
 function theaterIsValidReleaseDate($date) {
     if ($date === null || $date === '') {
         return true;
@@ -293,6 +279,13 @@ $conn->query("CREATE TABLE IF NOT EXISTS users (
     password VARCHAR(255) NOT NULL,
     profile_image VARCHAR(255) DEFAULT NULL,
     username VARCHAR(50) DEFAULT NULL,
+    full_address VARCHAR(255) DEFAULT NULL,
+    municipality VARCHAR(120) DEFAULT NULL,
+    district VARCHAR(120) DEFAULT NULL,
+    province VARCHAR(120) DEFAULT NULL,
+    country VARCHAR(100) NOT NULL DEFAULT 'Nepal',
+    gender VARCHAR(30) DEFAULT NULL,
+    date_of_birth DATE DEFAULT NULL,
     role VARCHAR(30) NOT NULL DEFAULT 'member',
     is_verified TINYINT(1) DEFAULT 1,
     account_status VARCHAR(20) NOT NULL DEFAULT 'active',
@@ -325,6 +318,27 @@ if (!columnExists($conn, 'users', 'phone')) {
 }
 if (!columnExists($conn, 'users', 'location')) {
     $conn->query("ALTER TABLE users ADD COLUMN location VARCHAR(255) DEFAULT NULL");
+}
+if (!columnExists($conn, 'users', 'full_address')) {
+    $conn->query("ALTER TABLE users ADD COLUMN full_address VARCHAR(255) DEFAULT NULL");
+}
+if (!columnExists($conn, 'users', 'municipality')) {
+    $conn->query("ALTER TABLE users ADD COLUMN municipality VARCHAR(120) DEFAULT NULL");
+}
+if (!columnExists($conn, 'users', 'district')) {
+    $conn->query("ALTER TABLE users ADD COLUMN district VARCHAR(120) DEFAULT NULL");
+}
+if (!columnExists($conn, 'users', 'province')) {
+    $conn->query("ALTER TABLE users ADD COLUMN province VARCHAR(120) DEFAULT NULL");
+}
+if (!columnExists($conn, 'users', 'country')) {
+    $conn->query("ALTER TABLE users ADD COLUMN country VARCHAR(100) NOT NULL DEFAULT 'Nepal'");
+}
+if (!columnExists($conn, 'users', 'gender')) {
+    $conn->query("ALTER TABLE users ADD COLUMN gender VARCHAR(30) DEFAULT NULL");
+}
+if (!columnExists($conn, 'users', 'date_of_birth')) {
+    $conn->query("ALTER TABLE users ADD COLUMN date_of_birth DATE DEFAULT NULL");
 }
 if (!columnExists($conn, 'users', 'created_at')) {
     $conn->query("ALTER TABLE users ADD COLUMN created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP");
@@ -419,6 +433,7 @@ if (!$default_admin_exists) {
     $default_admin_insert->close();
 }
 
+$notifications_table_available = true;
 try {
     $conn->query("CREATE TABLE IF NOT EXISTS notifications (
         id INT AUTO_INCREMENT PRIMARY KEY,
@@ -435,29 +450,24 @@ try {
     }
 
     error_log('Notifications table has an orphaned InnoDB tablespace: ' . $exception->getMessage());
-    http_response_code(500);
-    $safe_database_name = htmlspecialchars((string)$db, ENT_QUOTES, 'UTF-8');
-    die("<div style='font-family:sans-serif; background:#0b0f19; color:#f87171; padding:30px; text-align:center; min-height:100vh;'>
-        <h2>Database Repair Required</h2>
-        <p>MySQL found an orphaned InnoDB tablespace for the notifications table. The application cannot safely remove it automatically.</p>
-        <p>Back up your database and MySQL data directory first. If you do not need to recover existing notifications, stop MySQL in XAMPP, move the orphaned <code>notifications.ibd</code> file out of <code>mysql/data/{$safe_database_name}/</code>, then restart MySQL and reload this page. MySQL will create a fresh, empty notifications table.</p>
-        <p>If you need the existing notifications, restore from a backup or ask a database administrator to recover the tablespace instead of moving the file.</p>
-    </div>");
+    $notifications_table_available = false;
 }
-if (!columnExists($conn, 'notifications', 'user_id')) {
-    $conn->query("ALTER TABLE notifications ADD COLUMN user_id INT DEFAULT NULL");
-}
-if (!columnExists($conn, 'notifications', 'message')) {
-    $conn->query("ALTER TABLE notifications ADD COLUMN message TEXT DEFAULT NULL");
-}
-if (!columnExists($conn, 'notifications', 'type')) {
-    $conn->query("ALTER TABLE notifications ADD COLUMN type VARCHAR(50) NOT NULL DEFAULT 'announcement'");
-}
-if (!columnExists($conn, 'notifications', 'is_read')) {
-    $conn->query("ALTER TABLE notifications ADD COLUMN is_read TINYINT(1) NOT NULL DEFAULT 0");
-}
-if (!columnExists($conn, 'notifications', 'created_at')) {
-    $conn->query("ALTER TABLE notifications ADD COLUMN created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP");
+if ($notifications_table_available) {
+    if (!columnExists($conn, 'notifications', 'user_id')) {
+        $conn->query("ALTER TABLE notifications ADD COLUMN user_id INT DEFAULT NULL");
+    }
+    if (!columnExists($conn, 'notifications', 'message')) {
+        $conn->query("ALTER TABLE notifications ADD COLUMN message TEXT DEFAULT NULL");
+    }
+    if (!columnExists($conn, 'notifications', 'type')) {
+        $conn->query("ALTER TABLE notifications ADD COLUMN type VARCHAR(50) NOT NULL DEFAULT 'announcement'");
+    }
+    if (!columnExists($conn, 'notifications', 'is_read')) {
+        $conn->query("ALTER TABLE notifications ADD COLUMN is_read TINYINT(1) NOT NULL DEFAULT 0");
+    }
+    if (!columnExists($conn, 'notifications', 'created_at')) {
+        $conn->query("ALTER TABLE notifications ADD COLUMN created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP");
+    }
 }
 
 $conn->query("CREATE TABLE IF NOT EXISTS screenshots (
@@ -544,8 +554,8 @@ $conn->query("CREATE TABLE IF NOT EXISTS schema_migrations (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 $conn->begin_transaction();
 try {
-    $rating_scale_migration = $conn->query("INSERT IGNORE INTO schema_migrations (migration) VALUES ('movie-rating-scale-five')");
-    if ($rating_scale_migration->affected_rows === 1) {
+    $conn->query("INSERT IGNORE INTO schema_migrations (migration) VALUES ('movie-rating-scale-five')");
+    if ($conn->affected_rows === 1) {
         $conn->query("UPDATE movies SET rating = LEAST(5, GREATEST(0, ROUND(rating / 2, 1))) WHERE rating IS NOT NULL");
     }
     $conn->commit();

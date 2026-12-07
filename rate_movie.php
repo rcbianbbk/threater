@@ -15,7 +15,7 @@ if ($movie_id === false || $movie_id < 1) {
 
 if (empty($_SESSION['user_id'])) {
     $login_redirect = 'rate_movie.php?movie_id=' . $movie_id;
-    header('Location: user_login.php?redirect=' . urlencode($login_redirect));
+    header('Location: login.php?redirect=' . rawurlencode($login_redirect));
     exit();
 }
 theaterRequireActiveUser($conn);

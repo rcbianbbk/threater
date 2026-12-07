@@ -40,7 +40,9 @@ if ($result && $result->num_rows > 0) {
     $movie_name = $booking['movie_title'] ?? $booking['movie_name'] ?? $booking['title'] ?? 'Movie';
     echo "Movie Name: " . $movie_name . "<br>";
 
-    if (!empty($target_user_id)) {
+    if (!$notifications_table_available) {
+        echo "<h3 style='color: red;'>Notification storage is unavailable; the notification was not saved.</h3>";
+    } elseif (!empty($target_user_id)) {
         // Add a notification for the customer.
         $msg = "Congratulations! The admin approved your ticket for '$movie_name'.";
         $notif_stmt = $conn->prepare("INSERT INTO notifications (user_id, message, type, is_read, created_at) VALUES (?, ?, 'ticket_approval', 0, NOW())");

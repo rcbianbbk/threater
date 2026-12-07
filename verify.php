@@ -23,7 +23,7 @@ if (isset($_POST['verify'])) {
         $update->bind_param("s", $phone);
         $update->execute();
         $_SESSION['success_msg'] = "Phone verified successfully! Please sign in.";
-        header("Location: user_login.php");
+        header("Location: login.php");
         exit();
     } else {
         $err = "Invalid verification code. Please try again.";
@@ -74,7 +74,7 @@ if (isset($_POST['verify'])) {
         </form>
 
         <div style="margin-top: 20px;">
-            <a href="user_login.php" style="color: var(--text-dim); font-size: 13px;">
+            <a href="login.php" style="color: var(--text-dim); font-size: 13px;">
                 <i class="fa-solid fa-arrow-left"></i> Back to Login
             </a>
         </div>

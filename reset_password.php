@@ -1,18 +1,50 @@
 <?php
+require_once __DIR__ . '/includes/session.php';
+theaterConfigureSession();
+if (session_status() !== PHP_SESSION_ACTIVE) {
+    session_start();
+}
+
 ini_set('display_errors', '0');
 ini_set('log_errors', '1');
 header('Cache-Control: no-store, private');
 header('Referrer-Policy: no-referrer');
 
-if (session_status() !== PHP_SESSION_ACTIVE) {
-    session_start();
+require_once __DIR__ . '/includes/password_reset_db.php';
+$rawToken = $_GET['token'] ?? '';
+if (is_string($rawToken) && preg_match('/^[a-f0-9]{64}$/', $rawToken) === 1) {
+    $connection = null;
+    try {
+        $connection = passwordResetDatabaseConnection();
+        $tokenHash = hash('sha256', $rawToken);
+        $lookup = $connection->prepare('SELECT id FROM password_reset_tokens
+            WHERE token_hash = ? AND used_at IS NULL AND expires_at > NOW() LIMIT 1');
+        $lookup->bind_param('s', $tokenHash);
+        $lookup->execute();
+        $validToken = $lookup->get_result()->num_rows === 1;
+        $lookup->close();
+        if ($validToken) {
+            $_SESSION['password_reset_token_hash'] = $tokenHash;
+            session_regenerate_id(true);
+            header('Location: reset_password.php');
+            exit();
+        }
+    } catch (Throwable $exception) {
+        error_log('Password reset link validation failed: ' . $exception->getMessage());
+    } finally {
+        if ($connection instanceof mysqli) {
+            $connection->close();
+        }
+    }
+
+    unset($_SESSION['password_reset_token_hash']);
+    header('Location: forgot_password.php?expired=1');
+    exit();
 }
 
-$verifiedReset = $_SESSION['password_reset_verified'] ?? null;
-if (!is_array($verifiedReset)
-    || (int)($verifiedReset['user_id'] ?? 0) < 1
-    || (int)($verifiedReset['expires_at'] ?? 0) <= time()) {
-    unset($_SESSION['password_reset_verified']);
+$sessionTokenHash = $_SESSION['password_reset_token_hash'] ?? '';
+if (!is_string($sessionTokenHash) || preg_match('/^[a-f0-9]{64}$/', $sessionTokenHash) !== 1) {
+    unset($_SESSION['password_reset_token_hash']);
     header('Location: forgot_password.php?expired=1');
     exit();
 }
@@ -25,63 +57,79 @@ $error = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $submittedToken = $_POST['csrf_token'] ?? '';
+    $passwordInput = $_POST['password'] ?? '';
+    $confirmationInput = $_POST['password_confirmation'] ?? '';
+    $password = is_string($passwordInput) ? $passwordInput : '';
+    $confirmation = is_string($confirmationInput) ? $confirmationInput : '';
+
     if (!is_string($submittedToken) || !hash_equals($csrfToken, $submittedToken)) {
         http_response_code(403);
         $error = 'Your session expired. Reload this page and try again.';
+    } elseif (strlen($password) < 8 || strlen($password) > 72) {
+        $error = 'Choose a password between 8 and 72 characters long.';
+    } elseif (!hash_equals($password, $confirmation)) {
+        $error = 'The passwords do not match.';
     } else {
-        $passwordInput = $_POST['password'] ?? '';
-        $confirmationInput = $_POST['password_confirmation'] ?? '';
-        $password = is_string($passwordInput) ? $passwordInput : '';
-        $confirmation = is_string($confirmationInput) ? $confirmationInput : '';
+        $connection = null;
+        $transactionStarted = false;
+        try {
+            $connection = passwordResetDatabaseConnection();
+            $connection->begin_transaction();
+            $transactionStarted = true;
 
-        if (strlen($password) < 8 || strlen($password) > 72) {
-            $error = 'Choose a password between 8 and 72 bytes long.';
-        } elseif (!hash_equals($password, $confirmation)) {
-            $error = 'The passwords do not match.';
-        } else {
-            $connection = null;
-            $updated = false;
-            try {
-                require_once __DIR__ . '/includes/password_reset_db.php';
-                $connection = passwordResetDatabaseConnection();
-                $passwordHash = password_hash($password, PASSWORD_DEFAULT);
-                if (!is_string($passwordHash)) {
-                    throw new RuntimeException('Password hashing failed.');
-                }
+            $tokenLookup = $connection->prepare('SELECT user_id FROM password_reset_tokens
+                WHERE token_hash = ? AND used_at IS NULL AND expires_at > NOW() LIMIT 1 FOR UPDATE');
+            $tokenLookup->bind_param('s', $sessionTokenHash);
+            $tokenLookup->execute();
+            $tokenRow = $tokenLookup->get_result()->fetch_assoc();
+            $tokenLookup->close();
 
-                $statement = $connection->prepare('UPDATE users SET password = ? WHERE id = ?');
-                $statement->bind_param('si', $passwordHash, $verifiedReset['user_id']);
-                $statement->execute();
-                $updated = $statement->affected_rows === 1;
-                $statement->close();
-            } catch (Throwable $exception) {
-                error_log('Password reset update failed: ' . $exception->getMessage());
-                $error = 'We could not update your password right now. Please try again.';
-            } finally {
-                if ($connection instanceof mysqli) {
-                    $connection->close();
-                }
-            }
-
-            if ($updated) {
-                $resetUserId = (int)$verifiedReset['user_id'];
-                unset(
-                    $_SESSION['password_reset_challenge'],
-                    $_SESSION['password_reset_verified'],
-                    $_SESSION['password_reset_request_times'],
-                    $_SESSION['password_reset_csrf']
-                );
-                if ((int)($_SESSION['user_id'] ?? 0) === $resetUserId) {
-                    unset($_SESSION['user_id'], $_SESSION['user_name']);
-                }
-                session_regenerate_id(true);
-                header('Location: login.php?reset=success');
+            if (!$tokenRow) {
+                $connection->rollback();
+                $transactionStarted = false;
+                unset($_SESSION['password_reset_token_hash']);
+                header('Location: forgot_password.php?expired=1');
                 exit();
             }
 
-            if ($error === '' && !$updated) {
-                unset($_SESSION['password_reset_verified']);
-                $error = 'This reset request is no longer valid. Request a new code to continue.';
+            $passwordHash = password_hash($password, PASSWORD_DEFAULT);
+            if (!is_string($passwordHash)) {
+                throw new RuntimeException('Password hashing failed.');
+            }
+
+            $userId = (int)$tokenRow['user_id'];
+            $updatePassword = $connection->prepare('UPDATE users SET password = ? WHERE id = ?');
+            $updatePassword->bind_param('si', $passwordHash, $userId);
+            $updatePassword->execute();
+            if ($updatePassword->affected_rows !== 1) {
+                throw new RuntimeException('The account password was not updated.');
+            }
+            $updatePassword->close();
+
+            $consumeTokens = $connection->prepare('UPDATE password_reset_tokens SET used_at = NOW()
+                WHERE user_id = ? AND used_at IS NULL');
+            $consumeTokens->bind_param('i', $userId);
+            $consumeTokens->execute();
+            $consumeTokens->close();
+
+            $connection->commit();
+            $transactionStarted = false;
+            unset(
+                $_SESSION['password_reset_token_hash'],
+                $_SESSION['password_reset_csrf']
+            );
+            session_regenerate_id(true);
+            header('Location: login.php?reset=success');
+            exit();
+        } catch (Throwable $exception) {
+            if ($transactionStarted && $connection instanceof mysqli) {
+                $connection->rollback();
+            }
+            error_log('Password reset update failed: ' . $exception->getMessage());
+            $error = 'We could not update your password right now. Please try again.';
+        } finally {
+            if ($connection instanceof mysqli) {
+                $connection->close();
             }
         }
     }
@@ -109,7 +157,7 @@ $escape = function ($value) {
                 <span class="password-reset-brand-icon"><i class="fa-solid fa-film" aria-hidden="true"></i></span>
                 <span>CINEMA WORLD</span>
             </a>
-            <p class="password-reset-step-label">Account recovery · Step 3 of 3</p>
+            <p class="password-reset-step-label">Account recovery</p>
             <h1 class="password-reset-title" id="passwordResetTitle">Create a new password</h1>
             <p class="password-reset-description">Choose a strong password you haven’t used before.</p>
             <div class="password-reset-progress" aria-label="Reset progress">

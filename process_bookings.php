@@ -8,7 +8,7 @@ theaterRequireActiveUser($conn);
 // User must be logged in
 if (!isset($_SESSION['user_id'])) {
     $login_redirect = 'book.php?movie_id=' . (int)($_POST['movie_id'] ?? 0);
-    header("Location: user_login.php?redirect=" . urlencode($login_redirect));
+    header("Location: login.php?redirect=" . rawurlencode($login_redirect));
     exit();
 }
 

@@ -34,7 +34,7 @@ if (!$booking) {
 
 // Ensure security: user can only view their own ticket (unless admin)
 if (!theaterIsAdminSession() && (!isset($_SESSION['user_id']) || $_SESSION['user_id'] != $booking['user_id'])) {
-    header("Location: user_login.php");
+    header("Location: login.php");
     exit();
 }
 

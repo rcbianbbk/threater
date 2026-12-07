@@ -335,74 +335,6 @@ if ($featured_movie) {
     </div>
 </div>
 
-<!-- Sign In Required Popup Modal -->
-<div id="loginPromptModal" style="display:none; position:fixed; inset:0; z-index:999999; background:rgba(0,0,0,0.85); backdrop-filter:blur(10px); align-items:center; justify-content:center; padding:20px;">
-    <div style="background:#0f1420; border:1px solid rgba(255,255,255,0.15); border-radius:20px; width:100%; max-width:420px; padding:35px; text-align:center; box-shadow:0 25px 50px rgba(0,0,0,0.7);">
-        <div style="width:65px; height:65px; background:rgba(229,9,20,0.15); border-radius:50%; display:flex; align-items:center; justify-content:center; margin:0 auto 20px auto; color:#e50914; font-size:26px;">
-            <i class="fa-solid fa-lock"></i>
-        </div>
-        <h3 style="color:#fff; font-size:22px; margin:0 0 10px 0; font-weight: 700;">Sign In Required</h3>
-        <p style="color:#94a3b8; font-size:14px; margin:0 0 25px 0; line-height:1.5;">Please sign in to your client account or create a new account to book tickets.</p>
-        
-        <div style="display:flex; gap:12px; flex-direction: column;">
-            <a id="loginPromptLoginLink" href="user_login.php" style="background:#e50914; color:#fff; border:none; padding:12px; border-radius:12px; font-weight:700; font-size:14px; display:block; width:100%; cursor:pointer;">
-                <i class="fa-solid fa-right-to-bracket"></i> Login
-            </a>
-            <p style="color:#94a3b8; font-size:13px; margin:0;">Don't have an account? <a href="signup.php" style="color:#ffd700; font-weight:700;">Sign Up</a></p>
-            <button onclick="closeLoginPrompt()" style="background:transparent; border:none; color:#888; font-size:13px; cursor:pointer; margin-top:5px;">
-                Cancel / Close
-            </button>
-        </div>
-    </div>
-</div>
-
-<div id="ageWarningModal" style="display:none; position:fixed; inset:0; z-index:9999999; background:rgba(0,0,0,0.85); backdrop-filter:blur(12px); align-items:center; justify-content:center; padding:20px;">
-    <div style="background:#141414; border:1px solid rgba(229,9,20,0.5); border-radius:24px; width:100%; max-width:440px; padding:32px; text-align:center; box-shadow:0 25px 50px rgba(0,0,0,0.9);">
-        <div style="width:70px; height:70px; background:rgba(229,9,20,0.15); border-radius:50%; display:flex; align-items:center; justify-content:center; margin:0 auto 20px; color:#e50914; font-size:28px;">
-            <i class="fa-solid fa-triangle-exclamation"></i>
-        </div>
-        <h3 style="color:#fff; font-size:22px; margin:0 0 10px;">Age Restriction Notice</h3>
-        <p style="color:#ccc; font-size:14px; margin:0 0 25px; line-height:1.6;">This movie is intended for viewers aged 13 and older. Are you at least 13, or do you have permission to continue?</p>
-        <div style="display:flex; gap:12px; flex-direction:column;">
-            <button id="confirmAgeBtn" type="button" style="background:#e50914; color:#fff; border:none; padding:14px; border-radius:12px; font-weight:700; cursor:pointer;">I am 13 or older — Continue</button>
-            <button type="button" onclick="closeAgeWarning()" style="background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.15); color:#fff; padding:12px; border-radius:12px; font-weight:600; cursor:pointer;">Cancel</button>
-        </div>
-    </div>
-</div>
-
-<!-- Client Login Popup Modal -->
-<div id="clientLoginModal" style="display:none; position:fixed; inset:0; z-index:9999999; background:rgba(0,0,0,0.85); backdrop-filter:blur(10px); align-items:center; justify-content:center; padding:20px;">
-    <div style="background:#141414; border:1px solid rgba(212,175,55,0.4); border-radius:16px; width:100%; max-width:400px; padding:40px; box-shadow:0 15px 35px rgba(0,0,0,0.8); position:relative;">
-        
-        <button onclick="closeClientLoginModal()" style="position:absolute; top:15px; right:15px; background:transparent; border:none; color:#fff; font-size:18px; cursor:pointer;"><i class="fa-solid fa-xmark"></i></button>
-
-        <div style="text-align:center; margin-bottom:25px;">
-            <div style="width:60px; height:60px; background:rgba(212,175,55,0.15); color:#d4af37; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:24px; margin:0 auto 15px auto;">
-                <i class="fa-solid fa-user"></i>
-            </div>
-            <h2 style="color:#fff; font-size:22px; font-weight:700; letter-spacing: 1px; margin-bottom:5px;">CLIENT LOGIN</h2>
-        </div>
-
-        <form action="login_process.php" method="POST">
-            <input type="hidden" name="redirect" id="clientLoginRedirect" value="index.php">
-            <div style="margin-bottom:18px;">
-                <label style="display:block; font-size:13px; color:#aaa; margin-bottom:6px; font-weight:500;">Email Address</label>
-                <input type="email" name="email" required placeholder="bibek@gmail.com" style="width:100%; padding:12px 16px; background:#1f1f1f; border:1px solid rgba(255,255,255,0.1); color:#fff; border-radius:8px; outline:none; font-size:14px;">
-            </div>
-
-            <div style="margin-bottom:24px;">
-                <label style="display:block; font-size:13px; color:#aaa; margin-bottom:6px; font-weight:500;">Password</label>
-                <input type="password" name="password" required placeholder="••••••••" style="width:100%; padding:12px 16px; background:#1f1f1f; border:1px solid rgba(255,255,255,0.1); color:#fff; border-radius:8px; outline:none; font-size:14px;">
-            </div>
-
-            <button type="submit" style="width:100%; background:linear-gradient(135deg, #d4af37, #aa8c2c); color:#000; border:none; padding:12px; border-radius:8px; font-weight:700; font-size:15px; cursor:pointer; box-shadow: 0 4px 12px rgba(212,175,55,0.3);">
-                Login
-            </button>
-        </form>
-        <p style="margin:16px 0 0; color:#aaa; text-align:center; font-size:13px;">Don't have an account? <a href="signup.php" style="color:#ffd700; font-weight:700;">Sign Up</a></p>
-    </div>
-</div>
-
 <script>
 const isLoggedIn = <?= $is_logged_in ?>;
 let pendingBookingUrl = '';
@@ -412,9 +344,7 @@ function handleBooking(event, targetUrl) {
     pendingBookingUrl = targetUrl;
 
     if (!isLoggedIn) {
-        document.getElementById('loginPromptLoginLink').href = 'user_login.php?redirect=' + encodeURIComponent(targetUrl);
-        document.getElementById('clientLoginRedirect').value = targetUrl;
-        document.getElementById('loginPromptModal').style.display = 'flex';
+        window.location.href = 'login.php?redirect=' + encodeURIComponent(targetUrl);
         return false;
     }
 
@@ -432,29 +362,6 @@ document.getElementById('confirmAgeBtn').addEventListener('click', function() {
 function closeAgeWarning() {
     document.getElementById('ageWarningModal').style.display = 'none';
     pendingBookingUrl = '';
-}
-
-function closeLoginPrompt() {
-    document.getElementById('loginPromptModal').style.display = 'none';
-}
-
-function openClientLoginModal() {
-    document.getElementById('loginPromptModal').style.display = 'none';
-    document.getElementById('clientLoginModal').style.display = 'flex';
-}
-
-function closeClientLoginModal() {
-    document.getElementById('clientLoginModal').style.display = 'none';
-}
-
-window.addEventListener('DOMContentLoaded', checkAndShowLoginPopup);
-
-function checkAndShowLoginPopup() {
-    if (!isLoggedIn) {
-        setTimeout(() => {
-            document.getElementById('loginPromptModal').style.display = 'flex';
-        }, 1000);
-    }
 }
 
 let currentGenre = 'All';

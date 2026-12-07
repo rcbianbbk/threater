@@ -36,7 +36,7 @@ function passwordResetSmtpCommand($socket, $command, $expectedStatus) {
     }
 }
 
-function passwordResetSendSmtp($recipient, $otp) {
+function passwordResetSendSmtp($recipient, $resetUrl) {
     $host = trim((string)(getenv('SMTP_HOST') ?: ''));
     $port = filter_var(getenv('SMTP_PORT') ?: '587', FILTER_VALIDATE_INT, [
         'options' => ['min_range' => 1, 'max_range' => 65535],
@@ -47,10 +47,15 @@ function passwordResetSendSmtp($recipient, $otp) {
     $fromEmail = trim((string)(getenv('SMTP_FROM_EMAIL') ?: $username));
     $fromName = trim((string)(getenv('SMTP_FROM_NAME') ?: 'Cinema World'));
 
+    $resetUrlParts = is_string($resetUrl) ? parse_url($resetUrl) : false;
     if ($host === '' || $port === false
         || !in_array($encryption, ['tls', 'ssl', 'none'], true)
         || !filter_var($fromEmail, FILTER_VALIDATE_EMAIL)
         || !filter_var($recipient, FILTER_VALIDATE_EMAIL)
+        || !filter_var($resetUrl, FILTER_VALIDATE_URL)
+        || !is_array($resetUrlParts)
+        || !in_array(strtolower((string)($resetUrlParts['scheme'] ?? '')), ['http', 'https'], true)
+        || empty($resetUrlParts['host'])
         || preg_match('/[\r\n]/', $host . $fromName) === 1
         || ($username !== '' && $password === '')
         || ($username !== '' && $encryption === 'none')) {
@@ -106,17 +111,18 @@ function passwordResetSendSmtp($recipient, $otp) {
         passwordResetSmtpCommand($socket, 'DATA', 354);
 
         $boundary = '=_CinemaWorld_' . bin2hex(random_bytes(12));
-        $encodedSubject = '=?UTF-8?B?' . base64_encode('Cinema World password reset code') . '?=';
+        $encodedSubject = '=?UTF-8?B?' . base64_encode('Cinema World password reset link') . '?=';
         $encodedFromName = '=?UTF-8?B?' . base64_encode($fromName) . '?=';
-        $plainBody = "Your one-time password reset code is: {$otp}\n\n"
-            . "This code expires in 15 minutes. If you did not request a password reset, you can ignore this message.";
+        $plainBody = "Use this link to reset your Cinema World password:\n{$resetUrl}\n\n"
+            . "This link expires in 15 minutes and can only be used once. If you did not request a password reset, you can ignore this message.";
+        $escapedResetUrl = htmlspecialchars($resetUrl, ENT_QUOTES, 'UTF-8');
         $htmlBody = '<!doctype html><html lang="en"><body style="margin:0;padding:32px;background:#090d16;color:#e2e8f0;font-family:Arial,sans-serif;">'
             . '<div style="max-width:480px;margin:auto;padding:28px;border:1px solid #293449;border-radius:16px;background:#111827;">'
             . '<h1 style="margin:0 0 12px;color:#fff;font-size:22px;">Reset your password</h1>'
-            . '<p style="color:#cbd5e1;line-height:1.6;">Use this one-time code to reset your Cinema World password:</p>'
-            . '<p style="margin:24px 0;padding:16px;border-radius:10px;background:#1f2937;color:#fca5a5;text-align:center;font-size:30px;font-weight:700;letter-spacing:8px;">'
-            . htmlspecialchars($otp, ENT_QUOTES, 'UTF-8')
-            . '</p><p style="color:#94a3b8;line-height:1.6;">The code expires in 15 minutes. If you did not request this, you can ignore this email.</p>'
+            . '<p style="color:#cbd5e1;line-height:1.6;">Follow this one-time link to choose a new password:</p>'
+            . '<p style="margin:24px 0;text-align:center;"><a href="' . $escapedResetUrl . '" style="display:inline-block;padding:14px 22px;border-radius:10px;background:#d4af37;color:#111827;text-decoration:none;font-weight:700;">Reset password</a></p>'
+            . '<p style="color:#94a3b8;line-height:1.6;">This link expires in 15 minutes and can only be used once. If you did not request a password reset, you can ignore this email.</p>'
+            . '<p style="color:#64748b;font-size:12px;line-height:1.6;word-break:break-all;">' . $escapedResetUrl . '</p>'
             . '</div></body></html>';
 
         $message = [

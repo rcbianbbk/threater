@@ -1,12 +1,14 @@
 <?php
+require_once __DIR__ . '/includes/session.php';
+theaterConfigureSession();
+if (session_status() !== PHP_SESSION_ACTIVE) {
+    session_start();
+}
+
 ini_set('display_errors', '0');
 ini_set('log_errors', '1');
 header('Cache-Control: no-store, private');
 header('Referrer-Policy: no-referrer');
-
-if (session_status() !== PHP_SESSION_ACTIVE) {
-    session_start();
-}
 
 if (!isset($_SESSION['password_reset_csrf']) || !is_string($_SESSION['password_reset_csrf'])) {
     $_SESSION['password_reset_csrf'] = bin2hex(random_bytes(32));
@@ -14,155 +16,120 @@ if (!isset($_SESSION['password_reset_csrf']) || !is_string($_SESSION['password_r
 $csrfToken = $_SESSION['password_reset_csrf'];
 $error = '';
 $notice = '';
-$genericNotice = 'If an account exists for this address, a reset code should arrive shortly. Check your inbox and spam folder; if no code arrives, try again later or contact support.';
+$genericNotice = 'If an account exists for this address, a reset link will arrive shortly. Check your inbox and spam folder.';
 
 if (($_GET['expired'] ?? '') === '1') {
-    $error = 'Your reset session expired. Request a new code to continue.';
-}
-
-if (isset($_SESSION['password_reset_challenge'])
-    && (!is_array($_SESSION['password_reset_challenge'])
-        || (int)($_SESSION['password_reset_challenge']['expires_at'] ?? 0) <= time())) {
-    unset($_SESSION['password_reset_challenge']);
-    $error = 'Your reset code expired. Request a new code to continue.';
+    $error = 'That reset link has expired or was already used. Request a new link to continue.';
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $submittedToken = $_POST['csrf_token'] ?? '';
+    $emailInput = $_POST['email'] ?? '';
+    $email = is_string($emailInput) ? strtolower(trim($emailInput)) : '';
+
     if (!is_string($submittedToken) || !hash_equals($csrfToken, $submittedToken)) {
         http_response_code(403);
         $error = 'Your session expired. Reload this page and try again.';
-    } elseif (($_POST['action'] ?? '') === 'request_code') {
-        $emailInput = $_POST['email'] ?? '';
-        $email = is_string($emailInput) ? strtolower(trim($emailInput)) : '';
-        if (!is_string($emailInput) || strlen($email) > 100 || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
-            $error = 'Enter a valid email address.';
-        } else {
-            $now = time();
-            $requestTimes = $_SESSION['password_reset_request_times'] ?? [];
-            $requestTimes = is_array($requestTimes)
-                ? array_values(array_filter($requestTimes, function ($timestamp) use ($now) {
-                    return is_int($timestamp) && $timestamp > $now - 900;
-                }))
-                : [];
-
-            if (count($requestTimes) >= 5) {
-                $error = 'Too many reset requests. Please wait a few minutes before trying again.';
-            } else {
-                $_SESSION['password_reset_request_times'] = array_merge($requestTimes, [$now]);
-                unset($_SESSION['password_reset_challenge'], $_SESSION['password_reset_verified']);
-
-                try {
-                    $otp = (string)random_int(100000, 999999);
-                    $otpHash = password_hash($otp, PASSWORD_DEFAULT);
-                } catch (Throwable $exception) {
-                    error_log('Password reset code generation failed: ' . $exception->getMessage());
-                    $otpHash = false;
-                }
-
-                if (!is_string($otpHash)) {
-                    $error = 'We could not start a reset request right now. Please try again later.';
-                } else {
-                    $userId = null;
-                    $connection = null;
-
-                    try {
-                        require_once __DIR__ . '/includes/password_reset_db.php';
-                        $connection = passwordResetDatabaseConnection();
-                    } catch (Throwable $exception) {
-                        error_log('Password reset database connection failed: ' . $exception->getMessage());
-                    }
-
-                    try {
-                        if ($connection instanceof mysqli) {
-                            $lookup = $connection->prepare('SELECT id, email FROM users WHERE email = ? LIMIT 1');
-                            $lookup->bind_param('s', $email);
-                            $lookup->execute();
-                            $user = $lookup->get_result()->fetch_assoc();
-                            $lookup->close();
-
-                            if ($user) {
-                                $userId = (int)$user['id'];
-                                $devLogOtp = strtolower(trim((string)(getenv('APP_ENV') ?: ''))) === 'local'
-                                    && getenv('PASSWORD_RESET_DEV_LOG_OTP') === '1';
-
-                                if ($devLogOtp) {
-                                    error_log('Local password reset OTP (email fingerprint '
-                                        . substr(hash('sha256', $email), 0, 16) . '): ' . $otp);
-                                } else {
-                                    require_once __DIR__ . '/includes/smtp_mailer.php';
-                                    passwordResetSendSmtp((string)$user['email'], $otp);
-                                }
-                            }
-                        }
-                    } catch (Throwable $exception) {
-                        error_log('Password reset email delivery failed: ' . $exception->getMessage());
-                    } finally {
-                        if ($connection instanceof mysqli) {
-                            $connection->close();
-                        }
-                    }
-
-                    $_SESSION['password_reset_challenge'] = [
-                        'user_id' => $userId,
-                        'email' => $email,
-                        'otp_hash' => $otpHash,
-                        'expires_at' => $now + 900,
-                        'attempts' => 0,
-                    ];
-                    $notice = $genericNotice;
-                }
-            }
-        }
-    } elseif (($_POST['action'] ?? '') === 'verify_code') {
-        $challenge = $_SESSION['password_reset_challenge'] ?? null;
-        $otpInput = $_POST['otp'] ?? '';
-        $otp = is_string($otpInput) ? trim($otpInput) : '';
-
-        if (!is_array($challenge) || (int)($challenge['expires_at'] ?? 0) <= time()) {
-            unset($_SESSION['password_reset_challenge']);
-            $error = 'That code has expired. Request a new code to continue.';
-        } else {
-            $attempts = (int)($challenge['attempts'] ?? 0);
-            if ($attempts >= 5) {
-                unset($_SESSION['password_reset_challenge']);
-                $error = 'That code could not be verified. Request a new one and try again.';
-            } else {
-                $challenge['attempts'] = $attempts + 1;
-                $verified = preg_match('/^\d{6}$/', $otp) === 1
-                    && password_verify($otp, (string)($challenge['otp_hash'] ?? ''))
-                    && !empty($challenge['user_id']);
-
-                if ($verified) {
-                    $_SESSION['password_reset_verified'] = [
-                        'user_id' => (int)$challenge['user_id'],
-                        'email' => (string)$challenge['email'],
-                        'expires_at' => time() + 600,
-                    ];
-                    unset($_SESSION['password_reset_challenge']);
-                    session_regenerate_id(true);
-                    header('Location: reset_password.php');
-                    exit();
-                }
-
-                if ($challenge['attempts'] >= 5) {
-                    unset($_SESSION['password_reset_challenge']);
-                    $error = 'That code could not be verified. Request a new one and try again.';
-                } else {
-                    $_SESSION['password_reset_challenge'] = $challenge;
-                    $remaining = 5 - $challenge['attempts'];
-                    $error = 'That code is not valid. You have ' . $remaining . ' attempt' . ($remaining === 1 ? '' : 's') . ' remaining.';
-                }
-            }
-        }
+    } elseif (strlen($email) > 100 || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        $error = 'Enter a valid email address.';
     } else {
-        $error = 'Choose a valid password reset action.';
+        $connection = null;
+        $transactionStarted = false;
+        try {
+            require_once __DIR__ . '/includes/password_reset_db.php';
+            $connection = passwordResetDatabaseConnection();
+            $emailHash = hash('sha256', $email);
+            $ipAddress = (string)($_SERVER['REMOTE_ADDR'] ?? 'unknown');
+            if (filter_var($ipAddress, FILTER_VALIDATE_IP) === false) {
+                $ipAddress = 'unknown';
+            }
+            $rateSecret = (string)(getenv('PASSWORD_RESET_RATE_SECRET')
+                ?: getenv('DB_PASS')
+                ?: ('reset-rate:' . (getenv('DB_NAME') ?: 'theater_app')));
+            $ipHash = hash_hmac('sha256', $ipAddress, $rateSecret);
+
+            $emailRate = $connection->prepare('SELECT COUNT(*) AS request_count FROM password_reset_requests
+                WHERE email_hash = ? AND created_at >= DATE_SUB(NOW(), INTERVAL 15 MINUTE)');
+            $emailRate->bind_param('s', $emailHash);
+            $emailRate->execute();
+            $emailRequestCount = (int)$emailRate->get_result()->fetch_assoc()['request_count'];
+            $emailRate->close();
+
+            $ipRate = $connection->prepare('SELECT COUNT(*) AS request_count FROM password_reset_requests
+                WHERE ip_hash = ? AND created_at >= DATE_SUB(NOW(), INTERVAL 15 MINUTE)');
+            $ipRate->bind_param('s', $ipHash);
+            $ipRate->execute();
+            $ipRequestCount = (int)$ipRate->get_result()->fetch_assoc()['request_count'];
+            $ipRate->close();
+
+            if ($emailRequestCount < 3 && $ipRequestCount < 15) {
+                $connection->begin_transaction();
+                $transactionStarted = true;
+                $recordRequest = $connection->prepare('INSERT INTO password_reset_requests (email_hash, ip_hash) VALUES (?, ?)');
+                $recordRequest->bind_param('ss', $emailHash, $ipHash);
+                $recordRequest->execute();
+                $recordRequest->close();
+                $connection->query('DELETE FROM password_reset_requests WHERE created_at < DATE_SUB(NOW(), INTERVAL 1 DAY)');
+
+                $lookup = $connection->prepare('SELECT id, email FROM users WHERE email = ? LIMIT 1');
+                $lookup->bind_param('s', $email);
+                $lookup->execute();
+                $user = $lookup->get_result()->fetch_assoc();
+                $lookup->close();
+
+                $resetUrl = null;
+                if ($user) {
+                    $plainToken = bin2hex(random_bytes(32));
+                    $tokenHash = hash('sha256', $plainToken);
+                    $invalidate = $connection->prepare('UPDATE password_reset_tokens SET used_at = NOW()
+                        WHERE user_id = ? AND used_at IS NULL');
+                    $userId = (int)$user['id'];
+                    $invalidate->bind_param('i', $userId);
+                    $invalidate->execute();
+                    $invalidate->close();
+
+                    $insertToken = $connection->prepare('INSERT INTO password_reset_tokens (user_id, token_hash, expires_at)
+                        VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 15 MINUTE))');
+                    $insertToken->bind_param('is', $userId, $tokenHash);
+                    $insertToken->execute();
+                    $insertToken->close();
+                    $resetUrl = passwordResetApplicationBaseUrl()
+                        . '/reset_password.php?token=' . rawurlencode($plainToken);
+                }
+
+                $connection->commit();
+                $transactionStarted = false;
+
+                if ($user && is_string($resetUrl)) {
+                    try {
+                        require_once __DIR__ . '/includes/smtp_mailer.php';
+                        passwordResetSendSmtp((string)$user['email'], $resetUrl);
+                    } catch (Throwable $mailError) {
+                        error_log('Password reset email delivery failed: ' . $mailError->getMessage());
+                        $invalidate = $connection->prepare('UPDATE password_reset_tokens SET used_at = NOW()
+                            WHERE token_hash = ? AND used_at IS NULL');
+                        $invalidate->bind_param('s', $tokenHash);
+                        $invalidate->execute();
+                        $invalidate->close();
+                    }
+                }
+            }
+
+            $notice = $genericNotice;
+        } catch (Throwable $exception) {
+            if ($transactionStarted && $connection instanceof mysqli) {
+                $connection->rollback();
+            }
+            error_log('Password reset request failed: ' . $exception->getMessage());
+            $error = 'Password reset is temporarily unavailable. Please try again later.';
+        } finally {
+            if ($connection instanceof mysqli) {
+                $connection->close();
+            }
+        }
     }
 }
 
-$challenge = $_SESSION['password_reset_challenge'] ?? null;
-$step = is_array($challenge) ? 2 : 1;
-$emailValue = is_array($challenge) ? (string)($challenge['email'] ?? '') : '';
 $escape = function ($value) {
     return htmlspecialchars((string)$value, ENT_QUOTES, 'UTF-8');
 };
@@ -185,15 +152,11 @@ $escape = function ($value) {
                 <span class="password-reset-brand-icon"><i class="fa-solid fa-film" aria-hidden="true"></i></span>
                 <span>CINEMA WORLD</span>
             </a>
-            <p class="password-reset-step-label">Account recovery · Step <?= $step ?> of 3</p>
-            <h1 class="password-reset-title" id="passwordResetTitle"><?= $step === 1 ? 'Forgot your password?' : 'Verify your reset code' ?></h1>
-            <p class="password-reset-description">
-                <?= $step === 1
-                    ? 'Enter the email address linked to your account. We’ll send a one-time code if an account is registered.'
-                    : 'Enter the 6-digit code sent to your email address. It expires in 15 minutes.' ?>
-            </p>
+            <p class="password-reset-step-label">Account recovery</p>
+            <h1 class="password-reset-title" id="passwordResetTitle">Forgot your password?</h1>
+            <p class="password-reset-description">Enter the email address linked to your account. We’ll send a one-time reset link if an account is registered.</p>
             <div class="password-reset-progress" aria-label="Reset progress">
-                <span class="active"></span><span class="<?= $step >= 2 ? 'active' : '' ?>"></span><span></span>
+                <span class="active"></span><span></span><span></span>
             </div>
 
             <?php if ($error !== ''): ?>
@@ -203,34 +166,14 @@ $escape = function ($value) {
                 <div class="password-reset-alert success" role="status"><i class="fa-solid fa-circle-check" aria-hidden="true"></i><span><?= $escape($notice) ?></span></div>
             <?php endif; ?>
 
-            <?php if ($step === 1): ?>
-                <form method="POST" action="forgot_password.php" autocomplete="on">
-                    <input type="hidden" name="csrf_token" value="<?= $escape($csrfToken) ?>">
-                    <input type="hidden" name="action" value="request_code">
-                    <div class="password-reset-field">
-                        <label for="resetEmail">Email address</label>
-                        <input id="resetEmail" type="email" name="email" maxlength="100" autocomplete="email" required placeholder="you@example.com">
-                    </div>
-                    <button class="password-reset-submit" type="submit"><i class="fa-solid fa-paper-plane" aria-hidden="true"></i> Send reset code</button>
-                </form>
-            <?php else: ?>
-                <form method="POST" action="forgot_password.php" autocomplete="off">
-                    <input type="hidden" name="csrf_token" value="<?= $escape($csrfToken) ?>">
-                    <input type="hidden" name="action" value="verify_code">
-                    <div class="password-reset-field">
-                        <label for="resetOtp">6-digit verification code</label>
-                        <input id="resetOtp" type="text" name="otp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required placeholder="000000" aria-describedby="otpHelp">
-                        <small id="otpHelp" class="password-strength-label">The code expires 15 minutes after it was requested.</small>
-                    </div>
-                    <button class="password-reset-submit" type="submit"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i> Verify code</button>
-                </form>
-                <form method="POST" action="forgot_password.php" style="margin-top:14px;text-align:center;">
-                    <input type="hidden" name="csrf_token" value="<?= $escape($csrfToken) ?>">
-                    <input type="hidden" name="action" value="request_code">
-                    <input type="hidden" name="email" value="<?= $escape($emailValue) ?>">
-                    <button type="submit" class="password-reset-link" style="border:0;background:transparent;cursor:pointer;">Send a new code</button>
-                </form>
-            <?php endif; ?>
+            <form method="POST" action="forgot_password.php" autocomplete="on">
+                <input type="hidden" name="csrf_token" value="<?= $escape($csrfToken) ?>">
+                <div class="password-reset-field">
+                    <label for="resetEmail">Email address</label>
+                    <input id="resetEmail" type="email" name="email" maxlength="100" autocomplete="email" required placeholder="you@example.com">
+                </div>
+                <button class="password-reset-submit" type="submit"><i class="fa-solid fa-paper-plane" aria-hidden="true"></i> Send reset link</button>
+            </form>
 
             <p class="password-reset-back"><a href="login.php"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to sign in</a></p>
         </section>

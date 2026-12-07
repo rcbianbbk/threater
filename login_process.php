@@ -6,8 +6,10 @@ include 'db.php';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     // Read the submitted credentials.
-    $email = trim($_POST['email'] ?? '');
+    $email_input = $_POST['email'] ?? '';
     $password = $_POST['password'] ?? '';
+    $email = is_string($email_input) ? trim($email_input) : '';
+    $password = is_string($password) ? $password : '';
     $redirect = theaterSafeLocalRedirect($_POST['redirect'] ?? 'index.php');
 
     if (!empty($email) && !empty($password)) {

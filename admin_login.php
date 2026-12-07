@@ -11,10 +11,15 @@ if (theaterIsAdminSession()) {
 }
 
 $error = "";
+$notification_warning = $notifications_table_available
+    ? ''
+    : 'Notification storage needs repair. Admin access is available, but notification features are paused; existing notification files were left untouched.';
 
 if ($_SERVER['REQUEST_METHOD'] == 'POST') {
-    $username = trim((string)($_POST['username'] ?? ''));
-    $password = (string)($_POST['password'] ?? '');
+    $username_input = $_POST['username'] ?? '';
+    $password_input = $_POST['password'] ?? '';
+    $username = is_string($username_input) ? trim($username_input) : '';
+    $password = is_string($password_input) ? $password_input : '';
     $admin = theaterAuthenticateAdmin($conn, $username, $password);
 
     if ($admin) {
@@ -130,6 +135,10 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         <h2>Admin <span>Portal</span></h2>
         <p>Authenticate securely to manage cinema bookings</p>
         
+        <?php if ($notification_warning !== ''): ?>
+            <div class="error" role="status"><?php echo htmlspecialchars($notification_warning, ENT_QUOTES, 'UTF-8'); ?></div>
+        <?php endif; ?>
+
         <?php if($error): ?>
             <div class="error"><?php echo htmlspecialchars($error, ENT_QUOTES, 'UTF-8'); ?></div>
         <?php endif; ?>
