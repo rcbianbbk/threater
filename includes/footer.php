@@ -24,7 +24,7 @@
                 <h4>Quick Links</h4>
                 <ul class="footer-links">
                     <li><a href="index.php"><i class="fa-solid fa-chevron-right" style="font-size: 11px;"></i> Now Showing</a></li>
-                    <li><a href="index.php#upcoming"><i class="fa-solid fa-chevron-right" style="font-size: 11px;"></i> Coming Soon</a></li>
+                    <li><a href="index.php#coming-soon"><i class="fa-solid fa-chevron-right" style="font-size: 11px;"></i> Coming Soon</a></li>
                     <li><a href="my_bookings.php"><i class="fa-solid fa-chevron-right" style="font-size: 11px;"></i> My Tickets</a></li>
                     <li><a href="profile.php"><i class="fa-solid fa-chevron-right" style="font-size: 11px;"></i> Profile Account</a></li>
                 </ul>
@@ -257,3 +257,5 @@ How can I help you today? / आज म तपाईंलाई कसरी म
     });
 })();
 </script>
+</body>
+</html>

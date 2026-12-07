@@ -1,0 +1,198 @@
+<?php
+$movieId = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT);
+if ($movieId === false || $movieId < 1) {
+    http_response_code(400);
+    exit('Select a valid movie.');
+}
+
+$page_title = 'Movie Details';
+include 'db.php';
+date_default_timezone_set('Asia/Kathmandu');
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
+theaterRequireActiveUser($conn);
+
+$movieStmt = $conn->prepare("SELECT m.*,
+    COALESCE(r.average_rating, m.rating, 4.5) AS display_rating,
+    COALESCE(r.rating_count, 0) AS rating_count
+    FROM movies m
+    LEFT JOIN (
+        SELECT movie_id, AVG(rating) AS average_rating, COUNT(*) AS rating_count
+        FROM movie_ratings
+        GROUP BY movie_id
+    ) r ON r.movie_id = m.id
+    WHERE m.id = ?
+    LIMIT 1");
+$movieStmt->bind_param('i', $movieId);
+$movieStmt->execute();
+$movie = $movieStmt->get_result()->fetch_assoc();
+$movieStmt->close();
+if (!$movie) {
+    http_response_code(404);
+    exit('This movie could not be found.');
+}
+
+$timezone = new DateTimeZone('Asia/Kathmandu');
+$now = new DateTimeImmutable('now', $timezone);
+$today = $now->format('Y-m-d');
+$isUpcoming = theaterMovieIsUpcoming($movie, $today);
+$isArchived = theaterMovieIsArchived($movie, $today);
+$releaseDate = trim((string)($movie['release_date'] ?? ''));
+$minimumDate = $isUpcoming && $releaseDate !== '' && $releaseDate >= $today
+    ? $releaseDate
+    : $today;
+$requestedDate = is_string($_GET['date'] ?? null) ? trim($_GET['date']) : '';
+$selectedDate = theaterIsValidReleaseDate($requestedDate) && $requestedDate >= $minimumDate
+    ? $requestedDate
+    : $minimumDate;
+$showtimes = array_values(array_filter(array_map(
+    'trim',
+    explode(',', (string)($movie['show_times'] ?: '10:30 AM, 02:00 PM, 05:30 PM, 08:45 PM'))
+)));
+if ($selectedDate === $today && !$isArchived) {
+    $showtimes = array_values(array_filter($showtimes, static function ($showtime) use ($now) {
+        $passed = theaterShowtimeHasPassed($showtime, $now);
+        return $passed === null || !$passed;
+    }));
+}
+
+$poster = theaterMoviePosterUrl($movie);
+$rating = max(0, min(5, (float)$movie['display_rating']));
+$trailerVideoId = theaterYouTubeVideoId((string)($movie['trailer_url'] ?? ''));
+$genreList = array_values(array_filter(array_map(
+    'trim',
+    explode('/', str_replace(',', '/', (string)$movie['genre']))
+)));
+$page_title = (string)$movie['title'];
+include 'includes/header.php';
+?>
+
+<main class="movie-details-page">
+    <section class="movie-details-hero">
+        <div class="movie-details-backdrop" aria-hidden="true">
+            <img src="<?= htmlspecialchars($poster, ENT_QUOTES, 'UTF-8') ?>" alt="" onerror="this.onerror=null;this.src='assets/images/movie-poster-placeholder.svg'">
+        </div>
+        <div class="container movie-details-layout">
+            <div class="movie-details-poster">
+                <img src="<?= htmlspecialchars($poster, ENT_QUOTES, 'UTF-8') ?>" alt="<?= htmlspecialchars($movie['title'], ENT_QUOTES, 'UTF-8') ?>" onerror="this.onerror=null;this.src='assets/images/movie-poster-placeholder.svg'">
+            </div>
+            <div class="movie-details-copy">
+                <a class="movie-details-back" href="index.php#movies"><i class="fa-solid fa-arrow-left"></i> Back to movies</a>
+                <p class="home-eyebrow"><span></span> <?= $isUpcoming ? 'COMING SOON' : ($isArchived ? 'FROM THE ARCHIVE' : 'NOW SHOWING') ?></p>
+                <h1><?= htmlspecialchars($movie['title'], ENT_QUOTES, 'UTF-8') ?></h1>
+                <div class="movie-details-rating">
+                    <span class="movie-rating-stars"><?= theaterRatingStarsHtml($rating) ?></span>
+                    <strong><?= number_format($rating, 1) ?><small> / 5</small></strong>
+                    <span><?= (int)$movie['rating_count'] ?> customer ratings</span>
+                </div>
+                <div class="movie-details-tags">
+                    <?php foreach ($genreList as $genre): ?>
+                        <span><?= htmlspecialchars($genre, ENT_QUOTES, 'UTF-8') ?></span>
+                    <?php endforeach; ?>
+                    <?php if (!empty($movie['language'])): ?>
+                        <span><?= htmlspecialchars($movie['language'], ENT_QUOTES, 'UTF-8') ?></span>
+                    <?php endif; ?>
+                    <span><i class="fa-regular fa-clock"></i> <?= (int)$movie['duration'] ?> min</span>
+                </div>
+                <p class="movie-details-description"><?= nl2br(htmlspecialchars((string)($movie['description'] ?: 'A cinematic story made for the big screen.'), ENT_QUOTES, 'UTF-8')) ?></p>
+                <?php if (!empty($movie['release_date'])): ?>
+                    <p class="movie-details-release"><i class="fa-regular fa-calendar"></i> <?= $isUpcoming ? 'Releases' : 'Released' ?> <?= htmlspecialchars(date('F j, Y', strtotime($movie['release_date'])), ENT_QUOTES, 'UTF-8') ?></p>
+                <?php endif; ?>
+                <div class="movie-details-actions">
+                    <?php if ($trailerVideoId !== ''): ?>
+                        <button class="btn btn-outline btn-lg" type="button" id="movieTrailerOpen"><i class="fa-solid fa-play"></i> Watch trailer</button>
+                    <?php else: ?>
+                        <span class="movie-trailer-coming">Trailer Coming Soon</span>
+                    <?php endif; ?>
+                    <a class="btn btn-primary btn-lg" href="#showtimes"><i class="fa-solid fa-ticket"></i> <?= $isUpcoming ? 'Pre-order tickets' : 'Choose a show' ?></a>
+                    <a class="movie-details-rate" href="rate_movie.php?movie_id=<?= (int)$movieId ?>"><i class="fa-regular fa-star"></i> Rate this movie</a>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section class="container movie-details-showtimes" id="showtimes">
+        <div class="movie-details-section-heading">
+            <div>
+                <p class="home-eyebrow"><span></span> YOUR CINEMA NIGHT</p>
+                <h2>Choose a showtime</h2>
+                <p>Select a date to see available screenings. Seat availability is confirmed during booking.</p>
+            </div>
+            <span class="movie-details-price">From <strong>Rs. <?= number_format((float)$movie['price'], 2) ?></strong></span>
+        </div>
+
+        <?php if ($isArchived): ?>
+            <div class="movie-details-empty"><i class="fa-solid fa-calendar-xmark"></i><strong>This movie is no longer bookable.</strong><span>Browse the current schedule for other films.</span></div>
+        <?php else: ?>
+            <form class="movie-date-form" method="GET" action="movie.php">
+                <input type="hidden" name="id" value="<?= (int)$movieId ?>">
+                <label for="movieShowDate">Screening date</label>
+                <input id="movieShowDate" type="date" name="date" min="<?= htmlspecialchars($minimumDate, ENT_QUOTES, 'UTF-8') ?>" value="<?= htmlspecialchars($selectedDate, ENT_QUOTES, 'UTF-8') ?>" required>
+                <button class="btn btn-outline" type="submit"><i class="fa-solid fa-calendar-check"></i> Check date</button>
+            </form>
+
+            <?php if (!$showtimes): ?>
+                <div class="movie-details-empty"><i class="fa-regular fa-clock"></i><strong>No showtimes remain for this date.</strong><span>Choose another day to see upcoming screenings.</span></div>
+            <?php else: ?>
+                <form class="movie-showtime-form" method="GET" action="book.php">
+                    <input type="hidden" name="movie_id" value="<?= (int)$movieId ?>">
+                    <input type="hidden" name="date" value="<?= htmlspecialchars($selectedDate, ENT_QUOTES, 'UTF-8') ?>">
+                    <fieldset>
+                        <legend>Available times</legend>
+                        <div class="movie-showtime-options">
+                            <?php foreach ($showtimes as $index => $showtime): ?>
+                                <label>
+                                    <input type="radio" name="show_time" value="<?= htmlspecialchars($showtime, ENT_QUOTES, 'UTF-8') ?>" <?= $index === 0 ? 'checked' : '' ?>>
+                                    <span><i class="fa-regular fa-clock"></i> <?= htmlspecialchars($showtime, ENT_QUOTES, 'UTF-8') ?></span>
+                                </label>
+                            <?php endforeach; ?>
+                        </div>
+                    </fieldset>
+                    <button class="btn btn-primary btn-lg" type="submit"><i class="fa-solid fa-arrow-right"></i> Continue to seat selection</button>
+                </form>
+            <?php endif; ?>
+        <?php endif; ?>
+    </section>
+</main>
+
+<?php if ($trailerVideoId !== ''): ?>
+    <div class="movie-trailer-overlay" id="movieTrailerModal" role="dialog" aria-modal="true" aria-label="Movie trailer" hidden>
+        <div class="movie-trailer-dialog">
+            <div class="movie-trailer-dialog-head">
+                <h2><?= htmlspecialchars($movie['title'], ENT_QUOTES, 'UTF-8') ?> — Official Trailer</h2>
+                <button type="button" id="movieTrailerClose" aria-label="Close trailer"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="movie-trailer-video"><iframe id="movieTrailerFrame" title="<?= htmlspecialchars($movie['title'], ENT_QUOTES, 'UTF-8') ?> trailer" src="" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe></div>
+            <a href="https://www.youtube.com/watch?v=<?= rawurlencode($trailerVideoId) ?>" target="_blank" rel="noopener noreferrer">Open trailer on YouTube <i class="fa-solid fa-arrow-up-right-from-square"></i></a>
+        </div>
+    </div>
+    <script>
+        (() => {
+            const modal = document.getElementById('movieTrailerModal');
+            const frame = document.getElementById('movieTrailerFrame');
+            const openButton = document.getElementById('movieTrailerOpen');
+            const closeButton = document.getElementById('movieTrailerClose');
+            const videoUrl = 'https://www.youtube.com/embed/<?= htmlspecialchars($trailerVideoId, ENT_QUOTES, 'UTF-8') ?>?autoplay=1&rel=0';
+            const close = () => {
+                modal.hidden = true;
+                frame.src = '';
+                openButton.focus();
+            };
+            openButton.addEventListener('click', () => {
+                modal.hidden = false;
+                frame.src = videoUrl;
+                closeButton.focus();
+            });
+            closeButton.addEventListener('click', close);
+            modal.addEventListener('click', (event) => {
+                if (event.target === modal) close();
+            });
+            document.addEventListener('keydown', (event) => {
+                if (event.key === 'Escape' && !modal.hidden) close();
+            });
+        })();
+    </script>
+<?php endif; ?>
+
+<?php include 'includes/footer.php'; ?>

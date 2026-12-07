@@ -6,15 +6,18 @@ include 'db.php';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     // Read the submitted credentials.
-    $email_input = $_POST['email'] ?? '';
+    $identity_input = $_POST['identity'] ?? $_POST['email'] ?? '';
     $password = $_POST['password'] ?? '';
-    $email = is_string($email_input) ? trim($email_input) : '';
+    $identity = is_string($identity_input) ? trim($identity_input) : '';
     $password = is_string($password) ? $password : '';
     $redirect = theaterSafeLocalRedirect($_POST['redirect'] ?? 'index.php');
 
-    if (!empty($email) && !empty($password)) {
-        $stmt = $conn->prepare("SELECT id, name, password, account_status FROM users WHERE email = ?");
-        $stmt->bind_param("s", $email);
+    if ($identity !== '' && $password !== '') {
+        $stmt = $conn->prepare("SELECT id, name, password, account_status
+            FROM users
+            WHERE email = ? OR username = ?
+            LIMIT 1");
+        $stmt->bind_param("ss", $identity, $identity);
         $stmt->execute();
         $result = $stmt->get_result();
 

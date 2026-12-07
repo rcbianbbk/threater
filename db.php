@@ -115,6 +115,31 @@ function theaterMovieIsArchived($movie, $today) {
         || ($release_date !== '' && $release_date < $today);
 }
 
+function theaterMoviePosterUrl($movie) {
+    foreach (['poster_url', 'poster_image'] as $column) {
+        $poster = trim((string)($movie[$column] ?? ''));
+        if ($poster === '') {
+            continue;
+        }
+
+        $parts = parse_url($poster);
+        if ($parts && in_array(strtolower((string)($parts['scheme'] ?? '')), ['http', 'https'], true)
+            && !empty($parts['host'])) {
+            return $poster;
+        }
+
+        $relative_path = str_replace('\\', '/', ltrim($poster, '/'));
+        $segments = explode('/', $relative_path);
+        if (in_array($segments[0] ?? '', ['uploads', 'assets'], true)
+            && !in_array('..', $segments, true)
+            && is_file(__DIR__ . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relative_path))) {
+            return $relative_path;
+        }
+    }
+
+    return 'assets/images/movie-poster-placeholder.svg';
+}
+
 function theaterYouTubeVideoId($url) {
     $parts = parse_url(trim((string)$url));
     if (!$parts || !isset($parts['host']) || !in_array(strtolower((string)($parts['scheme'] ?? '')), ['http', 'https'], true)) {
@@ -581,6 +606,9 @@ $conn->query("CREATE TABLE IF NOT EXISTS movie_ratings (
     CONSTRAINT fk_movie_ratings_movie FOREIGN KEY (movie_id) REFERENCES movies(id) ON DELETE CASCADE,
     CONSTRAINT fk_movie_ratings_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+if (!columnExists($conn, 'movie_ratings', 'review')) {
+    $conn->query("ALTER TABLE movie_ratings ADD COLUMN review TEXT DEFAULT NULL");
+}
 
 $conn->query("UPDATE movies SET trailer_url = NULL
     WHERE LEFT(trailer_url, LENGTH('https://www.youtube.com/results?search_query='))

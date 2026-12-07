@@ -124,7 +124,7 @@ $current_script = basename($_SERVER['PHP_SELF']);
     <link rel="stylesheet" href="assets/css/main.css">
     <?php if(isset($extra_css)) echo $extra_css; ?>
 </head>
-<body style="background-color: #050505; color: #e5e5e5; font-family: 'Plus Jakarta Sans', sans-serif; margin: 0;">
+<body style="background-color: #080b12; color: #e5e5e5; font-family: 'Plus Jakarta Sans', sans-serif; margin: 0;">
 
     <!-- Dynamic Notification / Announcement Bar -->
     <div id="notification-bar" style="background: linear-gradient(135deg, #d4af37, #aa771c); color: #000; padding: 10px 20px; text-align: center; font-size: 13px; font-weight: 700; position: relative; width: 100%; z-index: 1001; box-shadow: 0 2px 10px rgba(212,175,55,0.3);">
@@ -136,7 +136,7 @@ $current_script = basename($_SERVER['PHP_SELF']);
     </div>
 
     <!-- Luxury VIP navigation with visible overflow for dropdown menus. -->
-    <header style="background: rgba(7, 7, 7, 0.95); border-bottom: 1px solid rgba(212, 175, 55, 0.2); position: sticky; top: 0; z-index: 1000; backdrop-filter: blur(12px); box-shadow: 0 10px 30px rgba(0,0,0,0.8); overflow: visible !important;">
+    <header style="background: rgba(8, 11, 18, 0.95); border-bottom: 1px solid rgba(245, 196, 81, 0.2); position: sticky; top: 0; z-index: 1000; backdrop-filter: blur(12px); box-shadow: 0 10px 30px rgba(0,0,0,0.35); overflow: visible !important;">
         <nav class="navbar" aria-label="Primary navigation" style="display: flex; justify-content: space-between; align-items: center; padding: 16px 35px; max-width: 1400px; margin: 0 auto; overflow: visible !important;">
             
             <div style="display: flex; align-items: center; gap: 12px;">
@@ -150,7 +150,11 @@ $current_script = basename($_SERVER['PHP_SELF']);
                 </a>
             </div>
 
-            <ul class="nav-menu" style="display: flex; gap: 12px; list-style: none; align-items: center; margin: 0; padding: 0;">
+            <button type="button" class="mobile-menu-toggle" aria-label="Open navigation menu" aria-expanded="false" aria-controls="primaryNavMenu">
+                <i class="fa-solid fa-bars" aria-hidden="true"></i>
+            </button>
+
+            <ul class="nav-menu" id="primaryNavMenu" style="display: flex; gap: 12px; list-style: none; align-items: center; margin: 0; padding: 0;">
                 <li>
                     <a href="index.php" style="color: <?= ($current_script == 'index.php') ? '#d4af37' : '#b3b3b3' ?>; background: <?= ($current_script == 'index.php') ? 'rgba(212,175,55,0.1)' : 'transparent' ?>; border: <?= ($current_script == 'index.php') ? '1px solid rgba(212,175,55,0.4)' : '1px solid transparent' ?>; padding: 8px 18px; border-radius: 30px; text-decoration: none; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 7px; transition: 0.3s;">
                         <i class="fa-solid fa-house" style="color: #d4af37;"></i> Home
@@ -160,6 +164,12 @@ $current_script = basename($_SERVER['PHP_SELF']);
                     <a href="index.php#movies" style="color: #b3b3b3; padding: 8px 18px; border-radius: 30px; text-decoration: none; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 7px; transition: 0.3s;">
                         <i class="fa-solid fa-clapperboard"></i> Movies
                     </a>
+                </li>
+                <li>
+                    <a href="index.php#now-showing" class="nav-link" style="color: #b3b3b3;"><i class="fa-solid fa-film"></i> Now Showing</a>
+                </li>
+                <li>
+                    <a href="index.php#coming-soon" class="nav-link" style="color: #b3b3b3;"><i class="fa-regular fa-calendar"></i> Coming Soon</a>
                 </li>
                 <?php if ($current_user): ?>
                     <li>
@@ -293,6 +303,29 @@ $current_script = basename($_SERVER['PHP_SELF']);
         }
     });
 
+    const mobileMenuToggle = document.querySelector('.mobile-menu-toggle');
+    const primaryNavMenu = document.getElementById('primaryNavMenu');
+    if (mobileMenuToggle && primaryNavMenu) {
+        const closeMobileMenu = () => {
+            primaryNavMenu.classList.remove('is-open');
+            mobileMenuToggle.setAttribute('aria-expanded', 'false');
+            mobileMenuToggle.setAttribute('aria-label', 'Open navigation menu');
+            mobileMenuToggle.innerHTML = '<i class="fa-solid fa-bars" aria-hidden="true"></i>';
+        };
+        mobileMenuToggle.addEventListener('click', () => {
+            const isOpen = primaryNavMenu.classList.toggle('is-open');
+            mobileMenuToggle.setAttribute('aria-expanded', String(isOpen));
+            mobileMenuToggle.setAttribute('aria-label', isOpen ? 'Close navigation menu' : 'Open navigation menu');
+            mobileMenuToggle.innerHTML = isOpen
+                ? '<i class="fa-solid fa-xmark" aria-hidden="true"></i>'
+                : '<i class="fa-solid fa-bars" aria-hidden="true"></i>';
+        });
+        primaryNavMenu.addEventListener('click', (event) => {
+            if (event.target.closest('a')) closeMobileMenu();
+        });
+        document.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape') closeMobileMenu();
+        });
+    }
+
     </script>
-</body>
-</html>

@@ -19,19 +19,34 @@ $movie_sections = [
     'now_showing' => [],
     'previous' => [],
 ];
+$all_movies = [];
+$rating_user_id = (int)($_SESSION['user_id'] ?? 0);
 
 $all_movies_result = $conn->query("SELECT m.*,
     COALESCE(r.average_rating, m.rating, 4.5) AS display_rating,
-    COALESCE(r.rating_count, 0) AS rating_count
+    COALESCE(r.rating_count, 0) AS rating_count,
+    COALESCE(r.user_rated, 0) AS user_rated,
+    COALESCE(b.booking_count, 0) AS booking_count
     FROM movies m
     LEFT JOIN (
-        SELECT movie_id, AVG(rating) AS average_rating, COUNT(*) AS rating_count
+        SELECT movie_id, AVG(rating) AS average_rating, COUNT(*) AS rating_count,
+            SUM(CASE WHEN user_id = {$rating_user_id} THEN 1 ELSE 0 END) AS user_rated
         FROM movie_ratings
         GROUP BY movie_id
     ) r ON r.movie_id = m.id
+    LEFT JOIN (
+        SELECT movie_id, COUNT(*) AS booking_count
+        FROM bookings
+        WHERE LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled')
+          AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')
+        GROUP BY movie_id
+    ) b ON b.movie_id = m.id
     ORDER BY m.id DESC");
 if ($all_movies_result) {
     while ($movie = $all_movies_result->fetch_assoc()) {
+        $movie['booking_count'] = (int)$movie['booking_count'];
+        $movie['rating_count'] = (int)$movie['rating_count'];
+        $movie['user_rated'] = (int)$movie['user_rated'] > 0;
         $today_showtimes_passed = false;
 
         if (theaterMovieIsArchived($movie, $theater_today)) {
@@ -54,7 +69,62 @@ if ($all_movies_result) {
         }
 
         $movie['_today_showtimes_passed'] = $today_showtimes_passed;
+        $all_movies[] = $movie;
         $movie_sections[$movie['_display_group']][] = $movie;
+    }
+}
+
+$popular_movies = array_values(array_filter($all_movies, static function ($movie) {
+    return $movie['booking_count'] > 0 && $movie['_display_group'] !== 'previous';
+}));
+usort($popular_movies, static function ($first, $second) {
+    return $second['booking_count'] <=> $first['booking_count'];
+});
+$popular_movies = array_slice($popular_movies, 0, 8);
+
+$top_rated_movies = array_values(array_filter($all_movies, static function ($movie) {
+    return $movie['rating_count'] > 0 && $movie['_display_group'] !== 'previous';
+}));
+usort($top_rated_movies, static function ($first, $second) {
+    $rating_order = (float)$second['display_rating'] <=> (float)$first['display_rating'];
+    return $rating_order !== 0 ? $rating_order : $second['rating_count'] <=> $first['rating_count'];
+});
+$top_rated_movies = array_slice($top_rated_movies, 0, 8);
+
+$recommended_movies = [];
+if ($rating_user_id > 0) {
+    $preference_stmt = $conn->prepare("SELECT m.genre, COUNT(*) AS preference_count
+        FROM movie_ratings r
+        JOIN movies m ON m.id = r.movie_id
+        WHERE r.user_id = ? AND r.rating >= 4
+        GROUP BY m.genre
+        ORDER BY preference_count DESC, m.genre ASC
+        LIMIT 1");
+    $preference_stmt->bind_param('i', $rating_user_id);
+    $preference_stmt->execute();
+    $preference = $preference_stmt->get_result()->fetch_assoc();
+    $preference_stmt->close();
+
+    if ($preference) {
+        $preferred_genres = array_values(array_filter(array_map(
+            static function ($genre) { return strtolower(trim($genre)); },
+            explode('/', str_replace(',', '/', (string)$preference['genre']))
+        )));
+        foreach ($all_movies as $movie) {
+            $movie_genres = array_values(array_filter(array_map(
+                static function ($genre) { return strtolower(trim($genre)); },
+                explode('/', str_replace(',', '/', (string)$movie['genre']))
+            )));
+            if ($movie['_display_group'] !== 'previous'
+                && !$movie['user_rated']
+                && array_intersect($preferred_genres, $movie_genres)) {
+                $recommended_movies[] = $movie;
+            }
+        }
+        usort($recommended_movies, static function ($first, $second) {
+            return $second['booking_count'] <=> $first['booking_count'];
+        });
+        $recommended_movies = array_slice($recommended_movies, 0, 8);
     }
 }
 
@@ -96,18 +166,12 @@ if ($all_genres_res) {
 // Check if user is logged in
 $is_logged_in = isset($_SESSION['user_id']) ? 'true' : 'false';
 
-$featured_poster = 'assets/images/movie-poster-placeholder.svg';
-if ($featured_movie) {
-    foreach (['poster_url', 'poster_image'] as $poster_column) {
-        if (isset($featured_movie[$poster_column]) && trim((string)$featured_movie[$poster_column]) !== '') {
-            $featured_poster = trim((string)$featured_movie[$poster_column]);
-            break;
-        }
-    }
-}
+$featured_poster = $featured_movie
+    ? theaterMoviePosterUrl($featured_movie)
+    : 'assets/images/movie-poster-placeholder.svg';
 ?>
 
-<main style="background-color: #0c0c0c; color: #e5e5e5; min-height: 100vh;">
+<main class="home-page" style="background-color: #0c0c0c; color: #e5e5e5; min-height: 100vh;">
     <!-- Hero Spotlight Banner -->
     <?php if($featured_movie): ?>
     <section class="container hero-section" style="padding-top: 20px; margin-bottom: 40px;">
@@ -146,6 +210,7 @@ if ($featured_movie) {
                 <?php endif; ?>
                 
                 <div class="hero-ctas" style="display: flex; flex-wrap: wrap; gap: 14px; align-items: center;">
+                    <a href="movie.php?id=<?= (int)$featured_movie['id'] ?>" class="btn btn-outline btn-lg"><i class="fa-solid fa-circle-info"></i> Movie details</a>
                     <?php if (!$featured_is_previous): ?>
                         <a href="book.php?movie_id=<?= (int)$featured_movie['id'] ?>" onclick="handleBooking(event, this.href)" class="btn btn-accent btn-lg" style="background: #e50914; color: #fff; border: none; padding: 12px 24px; border-radius: 8px; font-weight: 600; text-decoration: none;">
                             <i class="fa-solid fa-ticket"></i> <?= $featured_is_coming_soon ? 'Pre-Order Tickets' : 'Book Tickets Now' ?> (Rs. <?= number_format((float)$featured_movie['price'], 2) ?>)
@@ -191,6 +256,47 @@ if ($featured_movie) {
         </div>
     </section>
 
+    <?php
+    $collection_sections = [
+        ['id' => 'popular', 'title' => 'Popular with moviegoers', 'subtitle' => 'Ranked using real, non-cancelled ticket bookings.', 'movies' => $popular_movies],
+        ['id' => 'top-rated', 'title' => 'Top rated', 'subtitle' => 'Real customer ratings, sorted by audience score.', 'movies' => $top_rated_movies],
+        ['id' => 'recommended', 'title' => 'Picked for you', 'subtitle' => 'More films from genres you have rated highly.', 'movies' => $recommended_movies],
+    ];
+    foreach ($collection_sections as $collection):
+        if (!$collection['movies']) {
+            continue;
+        }
+    ?>
+        <section class="container home-collection" id="<?= htmlspecialchars($collection['id'], ENT_QUOTES, 'UTF-8') ?>">
+            <div class="home-collection-heading">
+                <div>
+                    <p class="home-eyebrow"><span></span> CURATED FOR THE BIG SCREEN</p>
+                    <h2><?= htmlspecialchars($collection['title'], ENT_QUOTES, 'UTF-8') ?></h2>
+                    <p><?= htmlspecialchars($collection['subtitle'], ENT_QUOTES, 'UTF-8') ?></p>
+                </div>
+                <a href="#movies" class="home-collection-link">Explore all movies <i class="fa-solid fa-arrow-right"></i></a>
+            </div>
+            <div class="home-collection-grid">
+                <?php foreach ($collection['movies'] as $collection_movie):
+                    $collection_poster = theaterMoviePosterUrl($collection_movie);
+                    $collection_rating = max(0, min(5, (float)$collection_movie['display_rating']));
+                ?>
+                    <a class="home-collection-card" href="movie.php?id=<?= (int)$collection_movie['id'] ?>">
+                        <div class="home-collection-poster">
+                            <img src="<?= htmlspecialchars($collection_poster, ENT_QUOTES, 'UTF-8') ?>" alt="<?= htmlspecialchars($collection_movie['title'], ENT_QUOTES, 'UTF-8') ?>" loading="lazy" onerror="this.onerror=null;this.src='assets/images/movie-poster-placeholder.svg'">
+                            <span class="home-collection-score"><i class="fa-solid fa-star"></i> <?= number_format($collection_rating, 1) ?></span>
+                            <span class="home-collection-open"><i class="fa-solid fa-arrow-up-right-from-square"></i> View film</span>
+                        </div>
+                        <div class="home-collection-copy">
+                            <h3><?= htmlspecialchars($collection_movie['title'], ENT_QUOTES, 'UTF-8') ?></h3>
+                            <p><?= htmlspecialchars(trim(explode('/', str_replace(',', '/', (string)$collection_movie['genre']))[0]), ENT_QUOTES, 'UTF-8') ?> <span>·</span> <?= (int)$collection_movie['duration'] ?> min</p>
+                        </div>
+                    </a>
+                <?php endforeach; ?>
+            </div>
+        </section>
+    <?php endforeach; ?>
+
     <!-- Now Showing, Coming Soon, and Previous Movies -->
     <section class="container movie-grid-section" style="margin-bottom: 60px;">
         <div id="moviesGrid" style="display:flex; flex-direction:column; gap:28px;">
@@ -207,7 +313,7 @@ if ($featured_movie) {
                 }
                 $has_display_movies = true;
             ?>
-                <section class="movie-group" data-movie-group="<?= htmlspecialchars($display_section['key'], ENT_QUOTES, 'UTF-8') ?>">
+                <section class="movie-group" id="<?= $display_section['key'] === 'now_showing' ? 'now-showing' : ($display_section['key'] === 'coming_soon' ? 'coming-soon' : 'previous-movies') ?>" data-movie-group="<?= htmlspecialchars($display_section['key'], ENT_QUOTES, 'UTF-8') ?>">
                     <div class="movie-group-heading">
                         <div>
                             <h2><?= htmlspecialchars($display_section['title'], ENT_QUOTES, 'UTF-8') ?></h2>
@@ -220,13 +326,7 @@ if ($featured_movie) {
                             $is_coming_soon = $display_section['key'] === 'coming_soon';
                             $is_previous = $display_section['key'] === 'previous';
                             $is_today_expired = !empty($m['_today_showtimes_passed']);
-                            $poster = 'assets/images/movie-poster-placeholder.svg';
-                            foreach (['poster_url', 'poster_image'] as $poster_column) {
-                                if (isset($m[$poster_column]) && trim((string)$m[$poster_column]) !== '') {
-                                    $poster = trim((string)$m[$poster_column]);
-                                    break;
-                                }
-                            }
+                            $poster = theaterMoviePosterUrl($m);
                             $rating = max(0, min(5, (float)($m['display_rating'] ?? 4.5)));
                             $primary_genre = trim(explode('/', str_replace(',', '/', (string)$m['genre']))[0]);
                             $release_label = '';
@@ -267,7 +367,7 @@ if ($featured_movie) {
 
                                 <div style="padding:16px; display:flex; flex-direction:column; flex:1; justify-content:space-between;">
                                     <div>
-                                        <h3 style="font-size:18px; color:#fff; margin-bottom:6px; font-weight:700;"><?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?></h3>
+                                        <h3 style="font-size:18px; color:#fff; margin-bottom:6px; font-weight:700;"><a class="movie-title-link" href="movie.php?id=<?= (int)$m['id'] ?>"><?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?></a></h3>
                                         <div style="display:flex; align-items:center; gap:8px; font-size:12px; color:#aaa; margin-bottom:10px;">
                                             <span style="color:#ffd700;"><?= htmlspecialchars($primary_genre, ENT_QUOTES, 'UTF-8') ?></span>
                                             <span>•</span>
@@ -335,6 +435,19 @@ if ($featured_movie) {
     </div>
 </div>
 
+<div id="ageWarningModal" class="age-warning-overlay" role="dialog" aria-modal="true" aria-labelledby="ageWarningTitle" style="display:none;">
+    <section class="age-warning-dialog">
+        <span class="age-warning-icon"><i class="fa-solid fa-ticket" aria-hidden="true"></i></span>
+        <p class="home-eyebrow"><span></span> BEFORE YOU BOOK</p>
+        <h2 id="ageWarningTitle">Check the film’s age guidance</h2>
+        <p>Please make sure this movie is suitable for everyone attending. You can review the screening details before selecting seats.</p>
+        <div>
+            <button type="button" class="btn btn-primary" id="confirmAgeBtn"><i class="fa-solid fa-arrow-right"></i> Continue to screening</button>
+            <button type="button" class="age-warning-cancel" onclick="closeAgeWarning()">Not now</button>
+        </div>
+    </section>
+</div>
+
 <script>
 const isLoggedIn = <?= $is_logged_in ?>;
 let pendingBookingUrl = '';
@@ -344,11 +457,16 @@ function handleBooking(event, targetUrl) {
     pendingBookingUrl = targetUrl;
 
     if (!isLoggedIn) {
-        window.location.href = 'login.php?redirect=' + encodeURIComponent(targetUrl);
+        const bookingUrl = new URL(targetUrl, window.location.href);
+        if (bookingUrl.origin !== window.location.origin) {
+            return false;
+        }
+        const localTarget = bookingUrl.pathname + bookingUrl.search + bookingUrl.hash;
+        window.location.href = 'login.php?redirect=' + encodeURIComponent(localTarget);
         return false;
     }
 
-    document.getElementById('ageWarningModal').style.display = 'flex';
+    document.getElementById('ageWarningModal').style.display = 'grid';
     return false;
 }
 

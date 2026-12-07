@@ -9,8 +9,8 @@ $error_messages = [
     'account_suspended' => 'This account has been suspended. Contact the theater administrator for assistance.',
     'account_unavailable' => 'This account is no longer available. Please contact the theater administrator.',
     'invalid_password' => 'Incorrect password. Please try again.',
-    'user_not_found' => 'No account was found for this email address.',
-    'empty_fields' => 'Enter your email address and password to continue.',
+    'user_not_found' => 'No customer account matches that username or email address.',
+    'empty_fields' => 'Enter your username or email address and password to continue.',
 ];
 $error = $error_messages[$error_code] ?? '';
 $success = (($_GET['reset'] ?? '') === 'success')
@@ -92,8 +92,8 @@ if (isset($_SESSION['user_id'])) {
         <form action="login_process.php" method="POST">
             <input type="hidden" name="redirect" value="<?= htmlspecialchars($redirect, ENT_QUOTES, 'UTF-8') ?>">
             <div class="form-group">
-                <label>Email Address</label>
-                <input type="email" name="email" required placeholder="bibek@gmail.com">
+                <label for="customerIdentity">Username or Email Address</label>
+                <input id="customerIdentity" type="text" name="identity" required autocomplete="username" placeholder="Username or email">
             </div>
 
             <div class="form-group">
