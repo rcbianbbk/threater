@@ -5,8 +5,7 @@ session_start();
 include 'db.php';
 
 if (!theaterIsAdminSession()) {
-    header('Location: admin_login.php');
-    exit();
+    theaterRedirect('admin_login.php');
 }
 
 $success = "";
@@ -43,15 +42,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $error = 'Enter valid movie details and a direct YouTube trailer URL.';
     } else {
         try {
-            $stmt = $conn->prepare("INSERT INTO movies (title, genre, duration, price, release_date, poster_url, description, trailer_url, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
-            $stmt->bind_param("ssidsssss", $title, $genre, $duration, $price, $release_date, $poster_url, $description, $trailer_url, $status);
-            if ($stmt->execute()) {
-                $success = "Movie successfully added!";
+            if (theaterDuplicateMovieTitle($conn, $title)) {
+                $error = 'A movie with this title already exists. Review the existing title before adding another copy.';
             } else {
-                error_log('Movie creation failed: ' . $stmt->error);
-                $error = "Failed to add movie. Please try again.";
+                $uploadedPoster = theaterMoviePosterUpload($_FILES['poster_file'] ?? null);
+                if ($uploadedPoster !== null) {
+                    $poster_url = $uploadedPoster;
+                }
+                $stmt = $conn->prepare("INSERT INTO movies (title, genre, duration, price, release_date, poster_url, description, trailer_url, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                $stmt->bind_param("ssidsssss", $title, $genre, $duration, $price, $release_date, $poster_url, $description, $trailer_url, $status);
+                if ($stmt->execute()) {
+                    $success = "Movie successfully added!";
+                } else {
+                    error_log('Movie creation failed: ' . $stmt->error);
+                    $error = "Failed to add movie. Please try again.";
+                }
+                $stmt->close();
             }
-            $stmt->close();
+        } catch (RuntimeException $exception) {
+            $error = $exception->getMessage();
         } catch (mysqli_sql_exception $exception) {
             error_log('Movie creation failed: ' . $exception->getMessage());
             $error = 'Failed to add movie. Please try again.';
@@ -64,6 +73,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <base href="<?= htmlspecialchars(theaterPageBaseUrl(), ENT_QUOTES, 'UTF-8') ?>">
     <title>Add Movie - CineWorld</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 </head>
@@ -80,7 +90,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             <div style="background: rgba(229, 9, 20, 0.2); color: #e50914; padding: 12px; border-radius: 8px; margin-bottom: 20px; font-size: 14px; font-weight: 600;"><i class="fa-solid fa-triangle-exclamation"></i> <?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?></div>
         <?php endif; ?>
 
-        <form method="POST">
+        <form method="POST" enctype="multipart/form-data">
             <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
             <div style="margin-bottom: 15px;">
                 <label style="font-size: 13px; color: #aaa; display: block; margin-bottom: 6px; font-weight: 600;">Movie Title</label>
@@ -105,7 +115,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             <div style="margin-bottom: 15px;">
                 <label style="font-size: 13px; color: #aaa; display: block; margin-bottom: 6px; font-weight: 600;">Poster Image URL (IMDb / Direct Link)</label>
-                <input type="url" name="poster_url" placeholder="https://m.media-amazon.com/images/..." required style="width: 100%; padding: 11px 14px; background: #1f1f1f; border: 1px solid rgba(255,255,255,0.1); color: #fff; border-radius: 8px; outline: none; font-size: 14px;">
+                <input type="url" id="posterUrlInput" name="poster_url" placeholder="Optional direct image URL" style="width: 100%; padding: 11px 14px; background: #1f1f1f; border: 1px solid rgba(255,255,255,0.1); color: #fff; border-radius: 8px; outline: none; font-size: 14px;">
+                <input type="file" id="posterFileInput" name="poster_file" accept="image/jpeg,image/png,image/webp" style="width:100%;margin-top:8px;">
+                <small>JPG, JPEG, PNG, or WEBP up to 5 MB. Uploaded files are saved as new files; existing posters are not overwritten.</small>
+                <img id="posterPreview" src="assets/images/movie-poster-placeholder.svg" alt="Poster preview" style="display:block;width:90px;height:128px;object-fit:cover;margin-top:10px;border-radius:8px;">
             </div>
 
             <div style="margin-bottom: 15px;">
@@ -138,6 +151,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             <a href="index.php" style="color: #888; text-decoration: none; font-size: 13px; font-weight: 600;"><i class="fa-solid fa-arrow-left"></i> Back to Home</a>
         </div>
     </div>
-
+    <script>
+        const posterFile = document.getElementById('posterFileInput');
+        const posterUrl = document.getElementById('posterUrlInput');
+        const posterPreview = document.getElementById('posterPreview');
+        posterFile.addEventListener('change', () => {
+            if (posterFile.files && posterFile.files[0]) posterPreview.src = URL.createObjectURL(posterFile.files[0]);
+        });
+        posterUrl.addEventListener('input', () => {
+            if (!posterFile.files.length && posterUrl.value) posterPreview.src = posterUrl.value;
+        });
+    </script>
 </body>
 </html>

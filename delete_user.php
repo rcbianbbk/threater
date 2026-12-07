@@ -7,8 +7,7 @@ if (session_status() === PHP_SESSION_NONE) {
 
 require_once 'db.php'; // आफ्नो mysqli कनेक्सन ($conn) भएको फाइल
 
-// Redirect हुने URL (आफ्नो पेज र ट्याबअनुसार मिलाउनुहोस्)
-$redirectBase = 'admin.php?tab=customers';
+$redirectBase = 'dashboard.php?tab=usersTab';
 
 // १. Admin लगइन छ कि छैन जाँच्ने
 if (!theaterIsAdminSession()) {
@@ -18,8 +17,7 @@ if (!theaterIsAdminSession()) {
 
 // २. POST अनुरोध मात्र स्वीकार गर्ने
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
-    header("Location: {$redirectBase}");
-    exit;
+    theaterRedirect($redirectBase);
 }
 
 // ३. CSRF Token जाँच्ने
@@ -31,15 +29,13 @@ if (empty($_SESSION['csrf_token']) || !hash_equals($_SESSION['csrf_token'], $csr
 // ४. User ID भ्यालिडेट गर्ने
 $userId = filter_input(INPUT_POST, 'user_id', FILTER_VALIDATE_INT);
 if (!$userId || $userId <= 0) {
-    header("Location: {$redirectBase}&msg=invalid_user");
-    exit;
+    theaterRedirect($redirectBase . '&msg=invalid_user');
 }
 
 // ५. आफ्नै चालु Admin सेसनको खाता डिलिट हुनबाट जोगाउने
 $currentAdminId = (int)($_SESSION['user_id'] ?? $_SESSION['admin_id'] ?? 0);
 if ($currentAdminId > 0 && $userId === $currentAdminId) {
-    header("Location: {$redirectBase}&msg=cannot_delete_self");
-    exit;
+    theaterRedirect($redirectBase . '&msg=cannot_delete_self');
 }
 
 // ६. Transaction सुरु गरेर युजर (र आवश्यक भए सम्बन्धित bookings) डिलिट गर्ने
@@ -78,11 +74,10 @@ try {
     $conn->commit();
 
     if ($affected > 0) {
-        header("Location: {$redirectBase}&msg=user_deleted");
+        theaterRedirect($redirectBase . '&msg=user_deleted');
     } else {
-        header("Location: {$redirectBase}&msg=user_not_found");
+        theaterRedirect($redirectBase . '&msg=user_not_found');
     }
-    exit;
 } catch (Exception $e) {
     $conn->rollback();
     die("खाता डिलिट गर्न सकिएन: " . htmlspecialchars($e->getMessage()));

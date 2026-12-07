@@ -9,8 +9,7 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 
 if (!theaterIsAdminSession()) {
-    header("Location: admin_login.php");
-    exit();
+    theaterRedirect('admin_login.php');
 }
 
 include 'db.php';
@@ -165,8 +164,7 @@ function isProtectedCustomerAccount($user, $protected_admin_user_ids) {
 
 function redirectAdminWithFlash($tab, $type, $message) {
     $_SESSION['admin_flash'] = ['type' => $type, 'message' => $message];
-    header('Location: dashboard.php?tab=' . rawurlencode($tab));
-    exit();
+    theaterRedirect('dashboard.php?tab=' . rawurlencode($tab));
 }
 
 function countSeats($seat_string) {
@@ -447,6 +445,7 @@ if (isset($_POST['add_movie']) || isset($_POST['edit_movie'])) {
     $preorder_start_date = trim((string)($_POST['preorder_start_date'] ?? ''));
     $preorder_start_date = $preorder_start_date === '' ? null : $preorder_start_date;
     $poster_image = trim((string)($_POST['poster_image'] ?? ''));
+    $poster_url = $poster_image;
     $description = trim((string)($_POST['description'] ?? ''));
     $trailer_url = trim((string)($_POST['trailer_url'] ?? ''));
     $show_times = trim((string)($_POST['show_times'] ?? ''));
@@ -462,20 +461,41 @@ if (isset($_POST['add_movie']) || isset($_POST['edit_movie'])) {
         $err = 'Enter valid movie details and a direct YouTube trailer URL.';
     } else {
         try {
+            $titleChanged = true;
             if ($is_edit) {
-                $stmt = $conn->prepare("UPDATE movies SET title=?, genre=?, duration=?, price=?, release_date=?, preorder_start_date=?, poster_image=?, description=?, rating=?, trailer_url=?, show_times=?, status=? WHERE id=?");
-                $stmt->bind_param("ssidssssdsssi", $title, $genre, $duration, $price, $release_date, $preorder_start_date, $poster_image, $description, $rating, $trailer_url, $show_times, $status, $movie_id);
-            } else {
-                $stmt = $conn->prepare("INSERT INTO movies (title, genre, duration, price, release_date, preorder_start_date, poster_image, description, rating, trailer_url, show_times, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-                $stmt->bind_param("ssidssssdsss", $title, $genre, $duration, $price, $release_date, $preorder_start_date, $poster_image, $description, $rating, $trailer_url, $show_times, $status);
+                $currentTitleStmt = $conn->prepare('SELECT title FROM movies WHERE id = ? LIMIT 1');
+                $currentTitleStmt->bind_param('i', $movie_id);
+                $currentTitleStmt->execute();
+                $currentMovie = $currentTitleStmt->get_result()->fetch_assoc();
+                $currentTitleStmt->close();
+                $titleChanged = !$currentMovie || strcasecmp(trim((string)$currentMovie['title']), $title) !== 0;
             }
-            if ($stmt->execute()) {
-                $msg = $is_edit ? "Movie updated successfully!" : "Movie added successfully!";
+            if ($titleChanged && theaterDuplicateMovieTitle($conn, $title, $is_edit ? $movie_id : 0)) {
+                $err = 'A movie with this title already exists. Review the existing title before adding another copy.';
             } else {
-                error_log('Admin movie save failed: ' . $stmt->error);
-                $err = 'Unable to save the movie. Please try again.';
+                $uploadedPoster = theaterMoviePosterUpload($_FILES['poster_file'] ?? null, $is_edit ? $movie_id : null);
+                if ($uploadedPoster !== null) {
+                    $poster_image = $uploadedPoster;
+                    $poster_url = $uploadedPoster;
+                }
+
+                if ($is_edit) {
+                    $stmt = $conn->prepare("UPDATE movies SET title=?, genre=?, duration=?, price=?, release_date=?, preorder_start_date=?, poster_image=?, poster_url=?, description=?, rating=?, trailer_url=?, show_times=?, status=? WHERE id=?");
+                    $stmt->bind_param("ssidsssssdsssi", $title, $genre, $duration, $price, $release_date, $preorder_start_date, $poster_image, $poster_url, $description, $rating, $trailer_url, $show_times, $status, $movie_id);
+                } else {
+                    $stmt = $conn->prepare("INSERT INTO movies (title, genre, duration, price, release_date, preorder_start_date, poster_image, poster_url, description, rating, trailer_url, show_times, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                    $stmt->bind_param("ssidsssssdsss", $title, $genre, $duration, $price, $release_date, $preorder_start_date, $poster_image, $poster_url, $description, $rating, $trailer_url, $show_times, $status);
+                }
+                if ($stmt->execute()) {
+                    $msg = $is_edit ? "Movie updated successfully!" : "Movie added successfully!";
+                } else {
+                    error_log('Admin movie save failed: ' . $stmt->error);
+                    $err = 'Unable to save the movie. Please try again.';
+                }
+                $stmt->close();
             }
-            $stmt->close();
+        } catch (RuntimeException $exception) {
+            $err = $exception->getMessage();
         } catch (mysqli_sql_exception $exception) {
             error_log('Admin movie save failed: ' . $exception->getMessage());
             $err = 'Unable to save the movie. Please try again.';
@@ -937,6 +957,7 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <base href="<?= htmlspecialchars(theaterPageBaseUrl(), ENT_QUOTES, 'UTF-8') ?>">
     <script>
         (function () {
             var preference = 'system';
@@ -1509,6 +1530,9 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
                     <input type="date" id="preorderDate" value="<?= $h($today_date) ?>" min="<?= $h($today_date) ?>">
                 </label>
             </div>
+            <p style="display:flex;justify-content:flex-end;margin:0 0 14px;">
+                <a class="btn btn-outline btn-sm" href="<?= $h(theaterUrl('admin_movie_duplicates.php')) ?>"><i class="fa-solid fa-clone"></i> Review duplicate titles</a>
+            </p>
             <div class="table-responsive">
                 <table class="pro-table">
                     <thead>
@@ -1517,7 +1541,7 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
                     <tbody>
                         <?php if ($movies && $movies->num_rows > 0): ?>
                             <?php while ($m = $movies->fetch_assoc()):
-                                $poster = !empty($m['poster_image']) ? $m['poster_image'] : 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=200';
+                                $poster = theaterMoviePosterUrl($m);
                             ?>
                                 <tr>
                                     <td style="width:80px;"><img src="<?= $h($poster) ?>" alt="Poster" style="width:50px; height:70px; object-fit:cover; border-radius:8px; border:1px solid var(--pro-border);"></td>
@@ -2114,7 +2138,7 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
                 <h3 style="color:#fff; margin:0; font-size:20px;"><i class="fa-solid <?= $modal_icon ?>" style="color:#6366f1; margin-right:8px;"></i> <?= $modal_title ?></h3>
                 <button type="button" onclick="document.getElementById('<?= $modal_id ?>').style.display='none'" aria-label="Close" style="background:none; border:none; color:#94a3b8; font-size:22px; cursor:pointer;"><i class="fa-solid fa-xmark"></i></button>
             </div>
-            <form method="POST">
+            <form method="POST" enctype="multipart/form-data">
                 <input type="hidden" name="csrf_token" value="<?= $h($csrf_token) ?>">
                 <?php if (!$is_add): ?><input type="hidden" name="movie_id" id="edit_id"><?php endif; ?>
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:18px;">
@@ -2126,6 +2150,11 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
                     <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Screening / Release Date</label><input type="date" name="release_date" <?= $is_add ? '' : 'id="edit_release_date"' ?> class="form-control" style="<?= $movie_modal_input ?>"></div>
                     <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Preorder Start Date (Optional)</label><input type="date" name="preorder_start_date" <?= $is_add ? '' : 'id="edit_preorder_start_date"' ?> class="form-control" style="<?= $movie_modal_input ?>"></div>
                     <div class="form-group" style="grid-column:1/-1;"><label class="form-label" style="<?= $movie_modal_label ?>">Poster Image URL</label><input type="url" name="poster_image" <?= $is_add ? '' : 'id="edit_poster"' ?> class="form-control" style="<?= $movie_modal_input ?>"></div>
+                    <div class="form-group" style="grid-column:1/-1;">
+                        <label class="form-label" style="<?= $movie_modal_label ?>">Upload Poster (JPG, PNG, WEBP · max 5 MB)</label>
+                        <input type="file" name="poster_file" <?= $is_add ? 'id="add_poster_file"' : 'id="edit_poster_file"' ?> class="form-control movie-poster-upload" accept="image/jpeg,image/png,image/webp" style="<?= $movie_modal_input ?>">
+                        <img <?= $is_add ? 'id="add_poster_preview"' : 'id="edit_poster_preview"' ?> src="assets/images/movie-poster-placeholder.svg" alt="Poster preview" onerror="this.onerror=null;this.src='assets/images/movie-poster-placeholder.svg'" style="display:block;width:90px;height:128px;object-fit:cover;border-radius:8px;margin-top:10px;border:1px solid var(--pro-border);">
+                    </div>
                     <div class="form-group" style="grid-column:1/-1;"><label class="form-label" style="<?= $movie_modal_label ?>">YouTube Trailer URL (optional)</label><input type="url" name="trailer_url" <?= $is_add ? '' : 'id="edit_trailer"' ?> placeholder="Leave blank to show Trailer Coming Soon" class="form-control" style="<?= $movie_modal_input ?>"></div>
                     <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Movie Status</label>
                         <select name="status" <?= $is_add ? '' : 'id="edit_status"' ?> class="form-control" style="<?= $movie_modal_input ?>">
@@ -2420,12 +2449,25 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
         document.getElementById('edit_release_date').value = movie.release_date || '';
         document.getElementById('edit_preorder_start_date').value = movie.preorder_start_date || '';
         document.getElementById('edit_poster').value = movie.poster_image || '';
+        const posterPreview = document.getElementById('edit_poster_preview');
+        posterPreview.src = movie.poster_image || movie.poster_url || 'assets/images/movie-poster-placeholder.svg';
+        document.getElementById('edit_poster_file').value = '';
         document.getElementById('edit_trailer').value = movie.trailer_url || '';
         document.getElementById('edit_status').value = movie.status || 'now_showing';
         document.getElementById('edit_show_times').value = movie.show_times || '';
         document.getElementById('edit_desc').value = movie.description || '';
         document.getElementById('editMovieModal').style.display = 'flex';
     }
+
+    document.querySelectorAll('.movie-poster-upload').forEach((input) => {
+        input.addEventListener('change', () => {
+            const previewId = input.id === 'add_poster_file' ? 'add_poster_preview' : 'edit_poster_preview';
+            const preview = document.getElementById(previewId);
+            if (input.files && input.files[0]) {
+                preview.src = URL.createObjectURL(input.files[0]);
+            }
+        });
+    });
 
     const preorderDatePicker = document.getElementById('preorderDate');
     function updatePreorderLinks() {

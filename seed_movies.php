@@ -8,8 +8,7 @@ if (PHP_SAPI !== 'cli') {
     }
 
     if (!theaterIsAdminSession()) {
-        header('Location: admin_login.php');
-        exit();
+        theaterRedirect('admin_login.php');
     }
 }
 

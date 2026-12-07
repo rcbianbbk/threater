@@ -15,8 +15,7 @@ if (!theaterIsAdminSession()) {
 
 // २. POST अनुरोध मात्र स्वीकार गर्ने
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
-    header("Location: index.php"); // आफ्नो मुख्य टेबल पेजको नाम राख्नुहोस्
-    exit;
+    theaterRedirect('dashboard.php?tab=bookingsTab');
 }
 
 // ३. CSRF Token जाँच्ने
@@ -28,8 +27,7 @@ if (empty($_SESSION['csrf_token']) || !hash_equals($_SESSION['csrf_token'], $csr
 // ४. Booking ID भ्यालिडेट गर्ने
 $bookingId = filter_input(INPUT_POST, 'booking_id', FILTER_VALIDATE_INT);
 if (!$bookingId || $bookingId <= 0) {
-    header("Location: index.php?msg=invalid_id");
-    exit;
+    theaterRedirect('dashboard.php?tab=bookingsTab&msg=invalid_id');
 }
 
 // ५. डिलिट गर्नुअघि receipt फाइलको पाथ तान्ने
@@ -45,8 +43,7 @@ $found = $selectStmt->fetch();
 $selectStmt->close();
 
 if (!$found) {
-    header("Location: index.php?msg=not_found");
-    exit;
+    theaterRedirect('dashboard.php?tab=bookingsTab&msg=not_found');
 }
 
 // ६. डेटाबेसबाट रेकर्ड डिलिट गर्ने
@@ -80,5 +77,4 @@ if (!empty($receiptPath)) {
 }
 
 // ८. सफलतापूर्वक डिलिट भएपछि मुख्य पेजमा फर्काउने
-header("Location: index.php?msg=deleted");
-exit;
+theaterRedirect('dashboard.php?tab=bookingsTab&msg=deleted');

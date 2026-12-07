@@ -1937,6 +1937,118 @@ header .navbar a:hover {
   color: #e5e7eb;
 }
 
+.auth-prompt-overlay[hidden] {
+  display: none !important;
+}
+
+.auth-prompt-overlay {
+  position: fixed;
+  z-index: 100000;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(3, 6, 12, 0.78);
+  backdrop-filter: blur(14px);
+  opacity: 0;
+  transition: opacity 0.22s ease;
+}
+
+.auth-prompt-overlay.is-open {
+  opacity: 1;
+}
+
+.auth-prompt-card {
+  position: relative;
+  width: min(100%, 460px);
+  padding: 38px;
+  border: 1px solid rgba(245, 196, 81, 0.28);
+  border-radius: 22px;
+  background: linear-gradient(145deg, rgba(20, 29, 44, 0.98), rgba(8, 12, 20, 0.98));
+  box-shadow: 0 28px 90px rgba(0, 0, 0, 0.65), 0 0 44px rgba(245, 196, 81, 0.08);
+  text-align: center;
+  transform: translateY(14px) scale(0.98);
+  transition: transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.auth-prompt-overlay.is-open .auth-prompt-card {
+  transform: translateY(0) scale(1);
+}
+
+.auth-prompt-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  display: grid;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.04);
+  color: #aab4c3;
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.auth-prompt-icon {
+  display: grid;
+  width: 62px;
+  height: 62px;
+  place-items: center;
+  margin: 0 auto 18px;
+  border: 1px solid rgba(245, 196, 81, 0.42);
+  border-radius: 20px;
+  background: linear-gradient(145deg, rgba(245, 196, 81, 0.2), rgba(245, 196, 81, 0.06));
+  color: #f5c451;
+  font-size: 24px;
+  box-shadow: 0 12px 30px rgba(245, 196, 81, 0.12);
+}
+
+.auth-prompt-card h2 {
+  margin: 0 0 10px;
+  color: #f8fafc;
+  font-size: clamp(22px, 5vw, 28px);
+}
+
+.auth-prompt-card > p:not(.home-eyebrow) {
+  margin: 0 auto;
+  max-width: 360px;
+  color: #aab4c3;
+  font-size: 14px;
+  line-height: 1.7;
+}
+
+.auth-prompt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 24px;
+}
+
+.auth-prompt-actions .btn-primary {
+  background: linear-gradient(135deg, #f5c451, #d6a53a);
+  color: #171208;
+}
+
+@media (max-width: 480px) {
+  .auth-prompt-card {
+    padding: 32px 22px 24px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .auth-prompt-overlay,
+    .auth-prompt-card {
+      transition-duration: 0.01ms;
+    }
+  }
+
+  .auth-prompt-actions {
+    flex-direction: column;
+  }
+}
+
 .home-page .hero-spotlight {
   min-height: 500px !important;
   border-color: rgba(245, 196, 81, 0.2) !important;

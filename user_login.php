@@ -16,5 +16,4 @@ if (($_GET['reset'] ?? '') === 'success') {
     $query['reset'] = 'success';
 }
 
-header('Location: login.php?' . http_build_query($query));
-exit();
+theaterRedirect('login.php?' . http_build_query($query));

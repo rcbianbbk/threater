@@ -5,8 +5,7 @@ session_start();
 include_once 'db.php'; // Database connection
 
 if (!theaterIsAdminSession()) {
-    header('Location: admin_login.php');
-    exit();
+    theaterRedirect('admin_login.php');
 }
 
 // Check whether the ticket ID was provided in the URL.

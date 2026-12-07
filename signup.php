@@ -9,8 +9,16 @@ if (session_status() === PHP_SESSION_NONE) {
 
 $error = "";
 $redirect = theaterSafeLocalRedirect($_POST['redirect'] ?? $_GET['redirect'] ?? 'index.php');
+if (!isset($_SESSION['signup_csrf']) || !is_string($_SESSION['signup_csrf'])) {
+    $_SESSION['signup_csrf'] = bin2hex(random_bytes(32));
+}
+$csrf_token = $_SESSION['signup_csrf'];
 
 if (isset($_POST['signup'])) {
+    $submitted_csrf = $_POST['csrf_token'] ?? '';
+    if (!is_string($submitted_csrf) || !hash_equals($csrf_token, $submitted_csrf)) {
+        $error = 'Your session expired. Please refresh the page and try again.';
+    } else {
     try {
         $registration = theaterCreateCustomerAccount($conn, $_POST, $_FILES);
         $error = $registration['error'];
@@ -21,8 +29,8 @@ if (isset($_POST['signup'])) {
 
     if ($error === '') {
         $_SESSION['success_msg'] = 'Account successfully registered! Please sign in.';
-        header("Location: login.php?redirect=" . rawurlencode($redirect));
-        exit();
+        theaterRedirect('login.php?redirect=' . rawurlencode($redirect));
+    }
     }
 }
 ?>
@@ -31,6 +39,7 @@ if (isset($_POST['signup'])) {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <base href="<?= htmlspecialchars(theaterPageBaseUrl(), ENT_QUOTES, 'UTF-8') ?>">
     <title>Create Account - Cinema World</title>
     <!-- Google Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -60,6 +69,7 @@ if (isset($_POST['signup'])) {
 
         <form method="POST" enctype="multipart/form-data">
             <input type="hidden" name="redirect" value="<?= htmlspecialchars($redirect, ENT_QUOTES, 'UTF-8') ?>">
+            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
             <?php include __DIR__ . '/includes/customer_signup_fields.php'; ?>
 
             <button type="submit" name="signup" class="btn btn-primary btn-lg" style="width: 100%; margin-top: 10px;">

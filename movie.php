@@ -32,6 +32,7 @@ if (!$movie) {
     http_response_code(404);
     exit('This movie could not be found.');
 }
+$movie = theaterEnrichMovieAssets($conn, $movie);
 
 $timezone = new DateTimeZone('Asia/Kathmandu');
 $now = new DateTimeImmutable('now', $timezone);

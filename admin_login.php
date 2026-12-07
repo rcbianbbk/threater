@@ -6,16 +6,23 @@ include 'db.php';
 
 // If already logged in, redirect to dashboard
 if (theaterIsAdminSession()) {
-    header("Location: dashboard.php");
-    exit();
+    theaterRedirect('dashboard.php');
 }
 
 $error = "";
+if (!isset($_SESSION['admin_login_csrf']) || !is_string($_SESSION['admin_login_csrf'])) {
+    $_SESSION['admin_login_csrf'] = bin2hex(random_bytes(32));
+}
+$csrf_token = $_SESSION['admin_login_csrf'];
 $notification_warning = $notifications_table_available
     ? ''
     : 'Notification storage needs repair. Admin access is available, but notification features are paused; existing notification files were left untouched.';
 
 if ($_SERVER['REQUEST_METHOD'] == 'POST') {
+    $submitted_csrf = $_POST['csrf_token'] ?? '';
+    if (!is_string($submitted_csrf) || !hash_equals($csrf_token, $submitted_csrf)) {
+        $error = "Your session expired. Please refresh and try again.";
+    } else {
     $username_input = $_POST['username'] ?? '';
     $password_input = $_POST['password'] ?? '';
     $username = is_string($username_input) ? trim($username_input) : '';
@@ -33,10 +40,10 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
             unset($_SESSION['admin_user_id']);
         }
 
-        header("Location: dashboard.php");
-        exit();
+        theaterRedirect('dashboard.php');
     } else {
         $error = "Invalid admin credentials.";
+    }
     }
 }
 ?>
@@ -45,6 +52,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <base href="<?= htmlspecialchars(theaterPageBaseUrl(), ENT_QUOTES, 'UTF-8') ?>">
     <title>Secure Admin Login | Cinema World</title>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
@@ -106,6 +114,9 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
             color: white; font-size: 14px; font-weight: 600; outline: none; transition: 0.3s;
         }
         input:focus { border-color: var(--primary); box-shadow: 0 0 20px var(--primary-glow); }
+        .admin-password-wrapper { position:relative; }
+        .admin-password-wrapper input { padding-right:48px; }
+        .admin-password-toggle { position:absolute; right:10px; top:50%; width:34px; height:34px; transform:translateY(-50%); border:0; background:transparent; color:#64748b; cursor:pointer; }
         
         button {
             width: 100%; padding: 15px; background: linear-gradient(135deg, var(--primary), #0284c7);
@@ -144,18 +155,22 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         <?php endif; ?>
 
         <form method="POST">
+            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
             <div class="input-group">
                 <label>Admin Username or Email</label>
                 <div class="input-wrapper">
                     <i class="fa-solid fa-user"></i>
-                    <input type="text" name="username" placeholder="Enter admin username or email" required>
+                    <input type="text" name="username" placeholder="Enter admin username or email" autocomplete="username" required>
                 </div>
             </div>
             <div class="input-group">
                 <label>Password</label>
-                <div class="input-wrapper">
-                    <i class="fa-solid fa-lock"></i>
-                    <input type="password" name="password" placeholder="Enter password" required>
+                <div class="admin-password-wrapper">
+                    <div class="input-wrapper">
+                        <i class="fa-solid fa-lock"></i>
+                        <input id="adminPassword" type="password" name="password" placeholder="Enter password" autocomplete="current-password" required>
+                    </div>
+                    <button type="button" class="admin-password-toggle" data-password-toggle="adminPassword" aria-label="Show password"><i class="fa-regular fa-eye" aria-hidden="true"></i></button>
                 </div>
             </div>
             <button type="submit"><i class="fa-solid fa-right-to-bracket"></i> Sign In</button>
@@ -163,5 +178,6 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 
         <a href="index.php" class="back-home"><i class="fa-solid fa-arrow-left"></i> Back to Cinema World</a>
     </div>
+    <script defer src="assets/js/password-toggle.js"></script>
 </body>
 </html>

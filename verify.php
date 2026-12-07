@@ -23,8 +23,7 @@ if (isset($_POST['verify'])) {
         $update->bind_param("s", $phone);
         $update->execute();
         $_SESSION['success_msg'] = "Phone verified successfully! Please sign in.";
-        header("Location: login.php");
-        exit();
+        theaterRedirect('login.php');
     } else {
         $err = "Invalid verification code. Please try again.";
     }
@@ -35,6 +34,7 @@ if (isset($_POST['verify'])) {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <base href="<?= htmlspecialchars(theaterPageBaseUrl(), ENT_QUOTES, 'UTF-8') ?>">
     <title>Verify Phone Code - Cinema World</title>
     <!-- Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">

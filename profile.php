@@ -9,8 +9,7 @@ if (session_status() === PHP_SESSION_NONE) {
 theaterRequireActiveUser($conn);
 
 if (empty($_SESSION['user_id'])) {
-    header('Location: login.php');
-    exit();
+    theaterRedirect('login.php?redirect=' . rawurlencode($_SERVER['REQUEST_URI'] ?? theaterUrl('profile.php')));
 }
 
 $userId = (int)$_SESSION['user_id'];
@@ -93,8 +92,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $update->close();
                         $_SESSION['user_name'] = $name;
                         $_SESSION['profile_flash'] = ['type' => 'success', 'message' => 'Account details updated.'];
-                        header('Location: profile.php');
-                        exit();
+                        theaterRedirect('profile.php');
                     } catch (mysqli_sql_exception $exception) {
                         if ((int)$exception->getCode() === 1062) {
                             $error = 'That username or email address is already assigned to another account.';
@@ -115,8 +113,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $update->execute();
                     $update->close();
                     $_SESSION['profile_flash'] = ['type' => 'success', 'message' => 'Profile picture updated.'];
-                    header('Location: profile.php');
-                    exit();
+                    theaterRedirect('profile.php');
                 }
             } catch (RuntimeException $exception) {
                 $error = $exception->getMessage();
@@ -169,8 +166,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $invalidateTokens->close();
                         $conn->commit();
                         $_SESSION['profile_flash'] = ['type' => 'success', 'message' => 'Password changed successfully.'];
-                        header('Location: profile.php');
-                        exit();
+                        theaterRedirect('profile.php');
                     } catch (Throwable $exception) {
                         $conn->rollback();
                         throw $exception;
@@ -190,8 +186,7 @@ $user = $userStmt->get_result()->fetch_assoc();
 $userStmt->close();
 if (!$user) {
     unset($_SESSION['user_id'], $_SESSION['user_name']);
-    header('Location: login.php');
-    exit();
+    theaterRedirect('login.php');
 }
 
 $message = is_array($flash) && ($flash['type'] ?? '') === 'success'

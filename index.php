@@ -43,7 +43,68 @@ $all_movies_result = $conn->query("SELECT m.*,
     ) b ON b.movie_id = m.id
     ORDER BY m.id DESC");
 if ($all_movies_result) {
+    $movie_groups = [];
     while ($movie = $all_movies_result->fetch_assoc()) {
+        $normalized_title = function_exists('mb_strtolower')
+            ? mb_strtolower(trim((string)$movie['title']), 'UTF-8')
+            : strtolower(trim((string)$movie['title']));
+        $normalized_title = preg_replace('/\s+/', ' ', $normalized_title);
+        $movie_groups[$normalized_title][] = $movie;
+    }
+
+    foreach ($movie_groups as $movie_group) {
+        $movie = $movie_group[0];
+        $best_score = -1;
+        $best_poster = '';
+        $best_trailer = '';
+        $rating_total = 0.0;
+        $rating_count_total = 0;
+        $booking_count_total = 0;
+        $user_rated_any = false;
+
+        foreach ($movie_group as $candidate) {
+            $poster = theaterMoviePosterUrl($candidate);
+            $has_poster = $poster !== 'assets/images/movie-poster-placeholder.svg';
+            $trailer = theaterYouTubeVideoId((string)($candidate['trailer_url'] ?? ''));
+            $candidate_score = ($has_poster ? 4 : 0)
+                + ($trailer !== '' ? 4 : 0)
+                + (trim((string)($candidate['description'] ?? '')) !== '' ? 1 : 0)
+                + (trim((string)($candidate['release_date'] ?? '')) !== '' ? 1 : 0)
+                + (trim((string)($candidate['status'] ?? '')) !== '' ? 1 : 0)
+                + ((int)$candidate['booking_count'] > 0 ? 2 : 0);
+
+            if ($candidate_score > $best_score) {
+                $best_score = $candidate_score;
+                $movie = $candidate;
+            }
+            if ($best_poster === '' && $has_poster) {
+                $best_poster = $poster;
+            }
+            if ($best_trailer === '' && $trailer !== '') {
+                $best_trailer = (string)$candidate['trailer_url'];
+            }
+
+            $candidate_ratings = (int)$candidate['rating_count'];
+            $rating_total += (float)$candidate['display_rating'] * $candidate_ratings;
+            $rating_count_total += $candidate_ratings;
+            $booking_count_total += (int)$candidate['booking_count'];
+            $user_rated_any = $user_rated_any || (int)$candidate['user_rated'] > 0;
+        }
+
+        if ($best_poster !== '') {
+            $movie['poster_url'] = $best_poster;
+            $movie['poster_image'] = $best_poster;
+        }
+        if ($best_trailer !== '') {
+            $movie['trailer_url'] = $best_trailer;
+        }
+        if ($rating_count_total > 0) {
+            $movie['display_rating'] = $rating_total / $rating_count_total;
+        }
+        $movie['rating_count'] = $rating_count_total;
+        $movie['booking_count'] = $booking_count_total;
+        $movie['user_rated'] = $user_rated_any;
+
         $movie['booking_count'] = (int)$movie['booking_count'];
         $movie['rating_count'] = (int)$movie['rating_count'];
         $movie['user_rated'] = (int)$movie['user_rated'] > 0;
@@ -387,7 +448,7 @@ $featured_poster = $featured_movie
                                             <?php else: ?>
                                                 <span class="movie-trailer-coming">Trailer Coming Soon</span>
                                             <?php endif; ?>
-                                            <a href="rate_movie.php?movie_id=<?= (int)$m['id'] ?>" class="movie-review-link" aria-label="Rate <?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>">
+                                            <a href="rate_movie.php?movie_id=<?= (int)$m['id'] ?>" onclick="return handleProtected(event, this.href)" class="movie-review-link" aria-label="Rate <?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>">
                                                 <i class="fa-regular fa-star"></i> Rate
                                             </a>
                                             <?php if (!$is_previous): ?>
@@ -435,6 +496,20 @@ $featured_poster = $featured_movie
     </div>
 </div>
 
+<div class="auth-prompt-overlay" id="authPromptModal" role="dialog" aria-modal="true" aria-labelledby="authPromptTitle" aria-describedby="authPromptMessage" hidden>
+    <section class="auth-prompt-card">
+        <button type="button" class="auth-prompt-close" id="authPromptClose" aria-label="Close sign-in prompt"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+        <span class="auth-prompt-icon"><i class="fa-solid fa-ticket" aria-hidden="true"></i></span>
+        <p class="home-eyebrow"><span></span> YOUR CINEMA EXPERIENCE</p>
+        <h2 id="authPromptTitle">Sign in to Continue</h2>
+        <p id="authPromptMessage">Please sign in to your account to access this feature and enjoy your cinema experience.</p>
+        <div class="auth-prompt-actions">
+            <a class="btn btn-primary" id="authPromptLogin" href="<?= htmlspecialchars(theaterUrl('login.php'), ENT_QUOTES, 'UTF-8') ?>">Sign In</a>
+            <a class="btn btn-outline" id="authPromptSignup" href="<?= htmlspecialchars(theaterUrl('signup.php'), ENT_QUOTES, 'UTF-8') ?>">Create Account</a>
+        </div>
+    </section>
+</div>
+
 <div id="ageWarningModal" class="age-warning-overlay" role="dialog" aria-modal="true" aria-labelledby="ageWarningTitle" style="display:none;">
     <section class="age-warning-dialog">
         <span class="age-warning-icon"><i class="fa-solid fa-ticket" aria-hidden="true"></i></span>
@@ -462,13 +537,67 @@ function handleBooking(event, targetUrl) {
             return false;
         }
         const localTarget = bookingUrl.pathname + bookingUrl.search + bookingUrl.hash;
-        window.location.href = 'login.php?redirect=' + encodeURIComponent(localTarget);
+        openAuthPrompt(localTarget);
         return false;
     }
 
     document.getElementById('ageWarningModal').style.display = 'grid';
     return false;
 }
+
+function handleProtected(event, targetUrl) {
+    if (isLoggedIn) return true;
+    event.preventDefault();
+    const destination = new URL(targetUrl, window.location.href);
+    if (destination.origin !== window.location.origin) return false;
+    openAuthPrompt(destination.pathname + destination.search + destination.hash);
+    return false;
+}
+
+const authPrompt = document.getElementById('authPromptModal');
+const authPromptClose = document.getElementById('authPromptClose');
+const authPromptLogin = document.getElementById('authPromptLogin');
+const authPromptSignup = document.getElementById('authPromptSignup');
+let authPromptReturnFocus = null;
+let authPromptCloseTimer = null;
+function openAuthPrompt(destination) {
+    window.clearTimeout(authPromptCloseTimer);
+    authPromptReturnFocus = document.activeElement;
+    const redirect = encodeURIComponent(destination);
+    authPromptLogin.href = 'login.php?redirect=' + redirect;
+    authPromptSignup.href = 'signup.php?redirect=' + redirect;
+    authPrompt.hidden = false;
+    window.requestAnimationFrame(() => authPrompt.classList.add('is-open'));
+    authPromptClose.focus();
+}
+function closeAuthPrompt() {
+    authPrompt.classList.remove('is-open');
+    authPromptCloseTimer = window.setTimeout(() => {
+        authPrompt.hidden = true;
+        if (authPromptReturnFocus && typeof authPromptReturnFocus.focus === 'function') {
+            authPromptReturnFocus.focus();
+        }
+    }, 240);
+}
+authPromptClose.addEventListener('click', closeAuthPrompt);
+authPrompt.addEventListener('click', (event) => {
+    if (event.target === authPrompt) closeAuthPrompt();
+});
+document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !authPrompt.hidden) closeAuthPrompt();
+    if (event.key === 'Tab' && !authPrompt.hidden) {
+        const focusable = [authPromptClose, authPromptLogin, authPromptSignup];
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+            event.preventDefault();
+            last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first.focus();
+        }
+    }
+});
 
 document.getElementById('confirmAgeBtn').addEventListener('click', function() {
     document.getElementById('ageWarningModal').style.display = 'none';

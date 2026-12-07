@@ -11,8 +11,7 @@ theaterRequireActiveUser($conn);
 
 // User must be logged in to book seats
 if (!isset($_SESSION['user_id'])) {
-    header("Location: login.php?redirect=" . rawurlencode($_SERVER['REQUEST_URI']));
-    exit();
+    theaterRedirect('login.php?redirect=' . rawurlencode($_SERVER['REQUEST_URI']));
 }
 
 $user_id = intval($_SESSION['user_id']);
@@ -26,9 +25,9 @@ $movie_stmt->execute();
 $movie = $movie_stmt->get_result()->fetch_assoc();
 
 if (!$movie) {
-    header("Location: index.php");
-    exit();
+    theaterRedirect('index.php');
 }
+$movie = theaterEnrichMovieAssets($conn, $movie);
 $movie_trailer_video_id = theaterYouTubeVideoId((string)($movie['trailer_url'] ?? ''));
 
 $theater_timezone = new DateTimeZone('Asia/Kathmandu');

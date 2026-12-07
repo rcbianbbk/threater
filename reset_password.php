@@ -26,8 +26,7 @@ if (is_string($rawToken) && preg_match('/^[a-f0-9]{64}$/', $rawToken) === 1) {
         if ($validToken) {
             $_SESSION['password_reset_token_hash'] = $tokenHash;
             session_regenerate_id(true);
-            header('Location: reset_password.php');
-            exit();
+            theaterRedirect('reset_password.php');
         }
     } catch (Throwable $exception) {
         error_log('Password reset link validation failed: ' . $exception->getMessage());
@@ -38,15 +37,13 @@ if (is_string($rawToken) && preg_match('/^[a-f0-9]{64}$/', $rawToken) === 1) {
     }
 
     unset($_SESSION['password_reset_token_hash']);
-    header('Location: forgot_password.php?expired=1');
-    exit();
+    theaterRedirect('forgot_password.php?expired=1');
 }
 
 $sessionTokenHash = $_SESSION['password_reset_token_hash'] ?? '';
 if (!is_string($sessionTokenHash) || preg_match('/^[a-f0-9]{64}$/', $sessionTokenHash) !== 1) {
     unset($_SESSION['password_reset_token_hash']);
-    header('Location: forgot_password.php?expired=1');
-    exit();
+    theaterRedirect('forgot_password.php?expired=1');
 }
 
 if (!isset($_SESSION['password_reset_csrf']) || !is_string($_SESSION['password_reset_csrf'])) {
@@ -88,8 +85,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $connection->rollback();
                 $transactionStarted = false;
                 unset($_SESSION['password_reset_token_hash']);
-                header('Location: forgot_password.php?expired=1');
-                exit();
+                theaterRedirect('forgot_password.php?expired=1');
             }
 
             $passwordHash = password_hash($password, PASSWORD_DEFAULT);
@@ -119,8 +115,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $_SESSION['password_reset_csrf']
             );
             session_regenerate_id(true);
-            header('Location: login.php?reset=success');
-            exit();
+            theaterRedirect('login.php?reset=success');
         } catch (Throwable $exception) {
             if ($transactionStarted && $connection instanceof mysqli) {
                 $connection->rollback();
@@ -144,6 +139,7 @@ $escape = function ($value) {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <base href="<?= htmlspecialchars(theaterPageBaseUrl(), ENT_QUOTES, 'UTF-8') ?>">
     <meta name="robots" content="noindex,nofollow">
     <title>Reset Password | Cinema World</title>
     <link rel="stylesheet" href="assets/css/main.css">

@@ -9,8 +9,7 @@ theaterRequireActiveUser($conn);
 
 // Ensure user is logged in
 if (!isset($_SESSION['user_id'])) {
-    header("Location: login.php");
-    exit();
+    theaterRedirect('login.php?redirect=' . rawurlencode($_SERVER['REQUEST_URI'] ?? theaterUrl('my_bookings.php')));
 }
 
 $user_id = intval($_SESSION['user_id']);

@@ -5,8 +5,7 @@ session_start();
 include 'db.php';
 
 if (!theaterIsAdminSession()) {
-    header('Location: admin_login.php');
-    exit();
+    theaterRedirect('admin_login.php');
 }
 
 $error = "";
@@ -45,15 +44,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $error = 'Enter valid movie details and a direct YouTube trailer URL.';
     } else {
         try {
-            $stmt = $conn->prepare("INSERT INTO movies (title, genre, duration, price, release_date, status, description, poster_image, trailer_url, show_times) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-            $stmt->bind_param("ssidssssss", $title, $genre, $duration, $price, $release_date, $status, $description, $poster_image, $trailer_url, $show_times);
-            if ($stmt->execute()) {
-                $success = "Movie added successfully!";
+            if (theaterDuplicateMovieTitle($conn, $title)) {
+                $error = 'A movie with this title already exists. Review the existing title before adding another copy.';
             } else {
-                error_log('Movie creation failed: ' . $stmt->error);
-                $error = "The movie could not be saved. Please try again.";
+                $uploadedPoster = theaterMoviePosterUpload($_FILES['poster_file'] ?? null);
+                if ($uploadedPoster !== null) {
+                    $poster_image = $uploadedPoster;
+                }
+                $stmt = $conn->prepare("INSERT INTO movies (title, genre, duration, price, release_date, status, description, poster_image, trailer_url, show_times) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                $stmt->bind_param("ssidssssss", $title, $genre, $duration, $price, $release_date, $status, $description, $poster_image, $trailer_url, $show_times);
+                if ($stmt->execute()) {
+                    $success = "Movie added successfully!";
+                } else {
+                    error_log('Movie creation failed: ' . $stmt->error);
+                    $error = "The movie could not be saved. Please try again.";
+                }
+                $stmt->close();
             }
-            $stmt->close();
+        } catch (RuntimeException $exception) {
+            $error = $exception->getMessage();
         } catch (mysqli_sql_exception $exception) {
             error_log('Movie creation failed: ' . $exception->getMessage());
             $error = 'The movie could not be saved. Please try again.';
@@ -66,6 +75,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <base href="<?= htmlspecialchars(theaterPageBaseUrl(), ENT_QUOTES, 'UTF-8') ?>">
     <title>Add New Movie - Cinema World</title>
     <!-- Add the site stylesheet and Font Awesome links here -->
     <link rel="stylesheet" href="assets/css/main.css">
@@ -90,7 +100,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         <?php endif; ?>
 
         <!-- Movie details form -->
-        <form action="" method="POST">
+        <form action="" method="POST" enctype="multipart/form-data">
             <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
             <div style="margin-bottom: 15px;">
                 <label style="display:block; margin-bottom:5px;">Movie Title</label>
@@ -139,6 +149,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             <div style="margin-bottom: 15px;">
                 <label style="display:block; margin-bottom:5px;">Poster Image URL</label>
                 <input type="text" name="poster_image" placeholder="https://image-link.com" style="width:100%; padding:10px; background:#1e293b; border:1px solid #334155; color:#fff; border-radius:6px;">
+                <input type="file" id="legacyPosterFile" name="poster_file" accept="image/jpeg,image/png,image/webp" style="width:100%;margin-top:8px;">
+                <small>JPG, JPEG, PNG, or WEBP up to 5 MB.</small>
+                <img id="legacyPosterPreview" src="assets/images/movie-poster-placeholder.svg" alt="Poster preview" style="display:block;width:90px;height:128px;object-fit:cover;margin-top:10px;border-radius:8px;">
             </div>
 
             <div style="margin-bottom: 15px;">
@@ -152,6 +165,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         </form>
     </div>
 </div>
+<script>
+    document.getElementById('legacyPosterFile').addEventListener('change', function () {
+        if (this.files && this.files[0]) document.getElementById('legacyPosterPreview').src = URL.createObjectURL(this.files[0]);
+    });
+</script>
 
 </body>
 </html>

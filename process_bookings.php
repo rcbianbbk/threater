@@ -8,8 +8,7 @@ theaterRequireActiveUser($conn);
 // User must be logged in
 if (!isset($_SESSION['user_id'])) {
     $login_redirect = 'book.php?movie_id=' . (int)($_POST['movie_id'] ?? 0);
-    header("Location: login.php?redirect=" . rawurlencode($login_redirect));
-    exit();
+    theaterRedirect('login.php?redirect=' . rawurlencode($login_redirect));
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -25,8 +24,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $movie = $movie_stmt->get_result()->fetch_assoc();
     if (!$movie) {
         $_SESSION['booking_error'] = "Invalid movie selected.";
-        header("Location: index.php");
-        exit();
+        theaterRedirect('index.php');
     }
 
     $theater_timezone = new DateTimeZone('Asia/Kathmandu');
@@ -50,8 +48,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $show_date = $default_show_date;
     } elseif (!theaterIsValidReleaseDate($requested_show_date) || $requested_show_date < $minimum_show_date) {
         $_SESSION['booking_error'] = "Please choose a valid screening date.";
-        header("Location: book.php?movie_id=" . $movie_id);
-        exit();
+        theaterRedirect('book.php?movie_id=' . $movie_id);
     } else {
         $show_date = $requested_show_date;
     }
@@ -69,13 +66,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if ($is_archived || ($show_date === $today && theaterShowtimeHasPassed($selected_showtime, $theater_now) === true)) {
         $_SESSION['booking_error'] = "This screening has expired. Please choose another available movie or showtime.";
-        header("Location: book.php?movie_id=" . $movie_id);
-        exit();
+        theaterRedirect('book.php?movie_id=' . $movie_id);
     }
     if (!$is_valid_showtime) {
         $_SESSION['booking_error'] = "Please choose a valid showtime for this movie.";
-        header("Location: book.php?movie_id=" . $movie_id . "&date=" . urlencode($show_date));
-        exit();
+        theaterRedirect('book.php?movie_id=' . $movie_id . '&date=' . urlencode($show_date));
     }
 
     $unit_price = floatval($movie['price']);
@@ -84,14 +79,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if (empty($seat_array)) {
         $_SESSION['booking_error'] = "Please select at least one seat!";
-        header("Location: book.php?movie_id=" . $movie_id . "&date=" . urlencode($show_date));
-        exit();
+        theaterRedirect('book.php?movie_id=' . $movie_id . '&date=' . urlencode($show_date));
     }
 
     if (empty($txn_id)) {
         $_SESSION['booking_error'] = "Please enter your Transaction ID / Reference Code!";
-        header("Location: book.php?movie_id=" . $movie_id . "&show_time=" . urlencode($selected_showtime) . "&date=" . urlencode($show_date));
-        exit();
+        theaterRedirect('book.php?movie_id=' . $movie_id . '&show_time=' . urlencode($selected_showtime) . '&date=' . urlencode($show_date));
     }
 
     // Re-verify if any seats were booked concurrently
@@ -127,8 +120,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if ($conflict) {
         $_SESSION['booking_error'] = "One or more selected seats have just been booked by someone else. Please choose different seats.";
-        header("Location: book.php?movie_id=" . $movie_id . "&show_time=" . urlencode($selected_showtime) . "&date=" . urlencode($show_date));
-        exit();
+        theaterRedirect('book.php?movie_id=' . $movie_id . '&show_time=' . urlencode($selected_showtime) . '&date=' . urlencode($show_date));
     }
 
     // Calculate total amount
@@ -143,15 +135,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if ($stmt->execute()) {
         $booking_id = $conn->insert_id;
-        header("Location: ticket.php?id=" . $booking_id);
-        exit();
+        theaterRedirect('ticket.php?id=' . $booking_id);
     } else {
         $_SESSION['booking_error'] = "Database error: " . $conn->error;
-        header("Location: book.php?movie_id=" . $movie_id);
-        exit();
+        theaterRedirect('book.php?movie_id=' . $movie_id);
     }
 } else {
-    header("Location: index.php");
-    exit();
+    theaterRedirect('index.php');
 }
 ?>

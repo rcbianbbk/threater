@@ -10,8 +10,7 @@ theaterRequireActiveUser($conn);
 $booking_id = intval($_GET['id'] ?? 0);
 
 if ($booking_id <= 0) {
-    header("Location: my_bookings.php");
-    exit();
+    theaterRedirect('my_bookings.php');
 }
 
 // Fetch booking details
@@ -33,9 +32,12 @@ if (!$booking) {
 }
 
 // Ensure security: user can only view their own ticket (unless admin)
-if (!theaterIsAdminSession() && (!isset($_SESSION['user_id']) || $_SESSION['user_id'] != $booking['user_id'])) {
-    header("Location: login.php");
-    exit();
+if (empty($_SESSION['user_id']) && !theaterIsAdminSession()) {
+    theaterRedirect('login.php?redirect=' . rawurlencode($_SERVER['REQUEST_URI'] ?? theaterUrl('ticket.php')));
+}
+if (!theaterIsAdminSession() && (int)$_SESSION['user_id'] !== (int)$booking['user_id']) {
+    http_response_code(403);
+    exit('You do not have permission to view this ticket.');
 }
 
 $ticket_cancelled = theaterBookingIsCancelled($booking);
@@ -45,13 +47,19 @@ $ticket_payment_label = in_array($ticket_payment_status, ['refund', 'refunded'],
     : ucfirst($ticket_payment_status);
 $ticket_code = $booking['ticket_code'] ?: ('CW-' . str_pad($booking['id'], 6, '0', STR_PAD_LEFT));
 $qr_data = "CINEMA_WORLD_TICKET|" . $ticket_code . "|MOVIE:" . $booking['movie_title'] . "|SEATS:" . $booking['seat_number'] . "|USER:" . $booking['user_name'];
-$poster = !empty($booking['poster_image']) ? $booking['poster_image'] : 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=500';
+$ticketMovie = theaterEnrichMovieAssets($conn, [
+    'id' => (int)$booking['movie_id'],
+    'title' => (string)$booking['movie_title'],
+    'poster_image' => (string)($booking['poster_image'] ?? ''),
+]);
+$poster = theaterMoviePosterUrl($ticketMovie);
 ?>
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <base href="<?= htmlspecialchars(theaterPageBaseUrl(), ENT_QUOTES, 'UTF-8') ?>">
     <title>E-Ticket: <?= htmlspecialchars($ticket_code) ?> - Cinema World</title>
     <!-- Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">

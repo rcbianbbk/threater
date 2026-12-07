@@ -6,9 +6,7 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 
 if (!theaterIsAdminSession()) {
-    header('Location: admin_login.php');
-    exit();
+    theaterRedirect('admin_login.php');
 }
 
-header('Location: dashboard.php?tab=usersTab', true, 303);
-exit();
+theaterRedirect('dashboard.php?tab=usersTab', 303);

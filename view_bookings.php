@@ -6,8 +6,7 @@ if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 if (!theaterIsAdminSession()) {
-    header("Location: admin_login.php");
-    exit();
+    theaterRedirect('admin_login.php');
 }
 
 // Fetch all bookings with user and movie details

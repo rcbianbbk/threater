@@ -36,5 +36,4 @@ if (empty($_SESSION['user_id'])) {
     session_destroy();
 }
 
-header('Location: admin_login.php');
-exit();
+theaterRedirect('admin_login.php');

@@ -125,6 +125,9 @@ function theaterMoviePosterUrl($movie) {
         $parts = parse_url($poster);
         if ($parts && in_array(strtolower((string)($parts['scheme'] ?? '')), ['http', 'https'], true)
             && !empty($parts['host'])) {
+            if (strtolower((string)$parts['host']) === 'images.unsplash.com') {
+                continue;
+            }
             return $poster;
         }
 
@@ -138,6 +141,96 @@ function theaterMoviePosterUrl($movie) {
     }
 
     return 'assets/images/movie-poster-placeholder.svg';
+}
+
+function theaterMoviePosterUpload($file, $movieId = null) {
+    if (!is_array($file) || !isset($file['error']) || (int)$file['error'] === UPLOAD_ERR_NO_FILE) {
+        return null;
+    }
+    if ((int)$file['error'] !== UPLOAD_ERR_OK
+        || !isset($file['tmp_name'], $file['size'])
+        || !is_uploaded_file((string)$file['tmp_name'])
+        || (int)$file['size'] < 1
+        || (int)$file['size'] > 5 * 1024 * 1024) {
+        throw new RuntimeException('Choose a valid poster image up to 5 MB.');
+    }
+
+    if (!class_exists('finfo')) {
+        throw new RuntimeException('Server image validation is unavailable. Contact the administrator.');
+    }
+    $mime = (new finfo(FILEINFO_MIME_TYPE))->file((string)$file['tmp_name']);
+    $extensions = [
+        'image/jpeg' => 'jpg',
+        'image/png' => 'png',
+        'image/webp' => 'webp',
+    ];
+    if (!is_string($mime) || !isset($extensions[$mime])) {
+        throw new RuntimeException('Poster must be a JPG, JPEG, PNG, or WEBP image.');
+    }
+
+    $imageInfo = @getimagesize((string)$file['tmp_name']);
+    if (!$imageInfo || !isset($imageInfo[0], $imageInfo[1])
+        || $imageInfo[0] < 1 || $imageInfo[1] < 1
+        || $imageInfo[0] > 12000 || $imageInfo[1] > 12000
+        || $imageInfo[0] * $imageInfo[1] > 40000000) {
+        throw new RuntimeException('The selected poster image is invalid or too large to process.');
+    }
+
+    $directory = __DIR__ . DIRECTORY_SEPARATOR . 'uploads' . DIRECTORY_SEPARATOR . 'posters';
+    if (!is_dir($directory) && !mkdir($directory, 0755, true) && !is_dir($directory)) {
+        throw new RuntimeException('The poster upload directory could not be created.');
+    }
+    $prefix = $movieId !== null ? 'movie_' . max(0, (int)$movieId) . '_' : 'movie_';
+    $filename = $prefix . bin2hex(random_bytes(12)) . '.' . $extensions[$mime];
+    $destination = $directory . DIRECTORY_SEPARATOR . $filename;
+    if (!move_uploaded_file((string)$file['tmp_name'], $destination)) {
+        throw new RuntimeException('The poster image could not be saved.');
+    }
+
+    return 'uploads/posters/' . $filename;
+}
+
+function theaterEnrichMovieAssets($conn, $movie) {
+    if (!is_array($movie) || empty($movie['id']) || empty($movie['title'])) {
+        return $movie;
+    }
+
+    $currentPoster = theaterMoviePosterUrl($movie);
+    $needsPoster = $currentPoster === 'assets/images/movie-poster-placeholder.svg';
+    $needsTrailer = theaterYouTubeVideoId((string)($movie['trailer_url'] ?? '')) === '';
+    if (!$needsPoster && !$needsTrailer) {
+        return $movie;
+    }
+
+    $stmt = $conn->prepare("SELECT poster_url, poster_image, trailer_url FROM movies
+        WHERE LOWER(TRIM(title)) = LOWER(TRIM(?)) AND id <> ? ORDER BY id DESC");
+    if (!$stmt) {
+        throw new RuntimeException('Unable to find existing movie assets.');
+    }
+    $movieId = (int)$movie['id'];
+    $title = (string)$movie['title'];
+    $stmt->bind_param('si', $title, $movieId);
+    $stmt->execute();
+    $result = $stmt->get_result();
+    while ($candidate = $result->fetch_assoc()) {
+        if ($needsPoster) {
+            $candidatePoster = theaterMoviePosterUrl($candidate);
+            if ($candidatePoster !== 'assets/images/movie-poster-placeholder.svg') {
+                $movie['poster_url'] = $candidatePoster;
+                $movie['poster_image'] = $candidatePoster;
+                $needsPoster = false;
+            }
+        }
+        if ($needsTrailer && theaterYouTubeVideoId((string)($candidate['trailer_url'] ?? '')) !== '') {
+            $movie['trailer_url'] = $candidate['trailer_url'];
+            $needsTrailer = false;
+        }
+        if (!$needsPoster && !$needsTrailer) {
+            break;
+        }
+    }
+    $stmt->close();
+    return $movie;
 }
 
 function theaterYouTubeVideoId($url) {
@@ -162,6 +255,28 @@ function theaterYouTubeVideoId($url) {
     }
 
     return preg_match('/^[A-Za-z0-9_-]{11}$/', $video_id) ? $video_id : '';
+}
+
+function theaterDuplicateMovieTitle($conn, $title, $excludeId = 0) {
+    $excludeId = max(0, (int)$excludeId);
+    $normalize = static function ($value) {
+        $normalized = trim((string)$value);
+        $normalized = preg_replace('/\s+/', ' ', $normalized);
+        return function_exists('mb_strtolower')
+            ? mb_strtolower($normalized, 'UTF-8')
+            : strtolower($normalized);
+    };
+    $normalizedTitle = $normalize($title);
+    $result = $conn->query('SELECT id, title FROM movies ORDER BY id ASC');
+    if (!$result) {
+        throw new RuntimeException('Unable to check for duplicate movie titles.');
+    }
+    while ($movie = $result->fetch_assoc()) {
+        if ((int)$movie['id'] !== $excludeId && $normalize($movie['title']) === $normalizedTitle) {
+            return $movie;
+        }
+    }
+    return null;
 }
 
 function theaterRatingStarsHtml($rating) {
@@ -238,8 +353,7 @@ function theaterRequireActiveUser($conn) {
     if (!$user || strtolower(trim((string)$user['account_status'])) !== 'active') {
         unset($_SESSION['user_id'], $_SESSION['user_name']);
         $error = $user ? 'account_suspended' : 'account_unavailable';
-        header('Location: login.php?error=' . $error);
-        exit();
+        theaterRedirect('login.php?error=' . rawurlencode($error));
     }
 }
 

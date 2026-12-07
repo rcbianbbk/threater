@@ -31,18 +31,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 
 // Legacy popup submissions route to the dedicated authentication pages.
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['popup_admin_login'])) {
-    header('Location: admin_login.php');
-    exit();
+    theaterRedirect('admin_login.php');
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['popup_user_login'])) {
-    header('Location: login.php?redirect=' . rawurlencode($signup_redirect));
-    exit();
+    theaterRedirect('login.php?redirect=' . rawurlencode($signup_redirect));
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['popup_user_signup'])) {
-    header('Location: signup.php?redirect=' . rawurlencode($signup_redirect));
-    exit();
+    theaterRedirect('signup.php?redirect=' . rawurlencode($signup_redirect));
 }
 
 $current_user = null;
@@ -97,6 +94,7 @@ $current_script = basename($_SERVER['PHP_SELF']);
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <base href="<?= htmlspecialchars(theaterPageBaseUrl(), ENT_QUOTES, 'UTF-8') ?>">
     <script>
         (function () {
             var preference = 'system';

@@ -15,8 +15,7 @@ if ($movie_id === false || $movie_id < 1) {
 
 if (empty($_SESSION['user_id'])) {
     $login_redirect = 'rate_movie.php?movie_id=' . $movie_id;
-    header('Location: login.php?redirect=' . rawurlencode($login_redirect));
-    exit();
+    theaterRedirect('login.php?redirect=' . rawurlencode($login_redirect));
 }
 theaterRequireActiveUser($conn);
 
@@ -73,8 +72,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $save_rating_stmt->bind_param('iids', $movie_id, $user_id, $rating, $submitted_review);
                 $save_rating_stmt->execute();
                 $save_rating_stmt->close();
-                header('Location: rate_movie.php?movie_id=' . $movie_id . '&result=success');
-                exit();
+                theaterRedirect('rate_movie.php?movie_id=' . $movie_id . '&result=success');
             } catch (mysqli_sql_exception $exception) {
                 error_log('Movie rating save failed: ' . $exception->getMessage());
                 $error = 'Your rating could not be saved. Please try again.';

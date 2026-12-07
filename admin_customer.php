@@ -6,8 +6,7 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 
 if (!theaterIsAdminSession()) {
-    header('Location: admin_login.php');
-    exit();
+    theaterRedirect('admin_login.php');
 }
 
 $customer_id = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT);
@@ -59,6 +58,7 @@ $status = strtolower(trim((string)$customer['account_status'])) === 'suspended' 
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <base href="<?= htmlspecialchars(theaterPageBaseUrl(), ENT_QUOTES, 'UTF-8') ?>">
     <title>Customer Profile | Admin Console</title>
     <link rel="stylesheet" href="assets/css/main.css">
     <style>

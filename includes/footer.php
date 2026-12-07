@@ -73,25 +73,30 @@
     #chatToggleBtn { display:grid; width:60px; height:60px; place-items:center; padding:0; border:2px solid rgba(255,215,0,.4); border-radius:50%; background:linear-gradient(135deg,#e50914,#b20710); box-shadow:0 6px 25px rgba(229,9,20,.55); cursor:pointer; transition:transform .2s,box-shadow .2s; }
     #chatToggleBtn:hover { transform:translateY(-2px); box-shadow:0 9px 28px rgba(229,9,20,.7); }
     #chatToggleBtn svg { width:36px; height:36px; fill:#fff; }
-    #chatWindow { position:absolute; right:0; bottom:74px; display:none; width:min(380px,calc(100vw - 32px)); height:min(580px,calc(100dvh - 112px)); min-height:420px; flex-direction:column; overflow:hidden; border:1px solid rgba(229,9,20,.32); border-radius:16px; background:#0b0c10; box-shadow:0 18px 50px rgba(0,0,0,.75); }
-    .concierge-header { display:flex; flex:0 0 auto; align-items:center; justify-content:space-between; padding:14px 16px; border-bottom:1px solid rgba(229,9,20,.45); background:linear-gradient(135deg,#1d1d21,#0c0c0e); }
+    #chatWindow { position:absolute; right:0; bottom:74px; display:none; width:min(390px,calc(100vw - 32px)); height:min(600px,calc(100dvh - 112px)); min-height:420px; flex-direction:column; overflow:hidden; border:1px solid rgba(245,196,81,.28); border-radius:18px; background:#0b0c10; box-shadow:0 18px 50px rgba(0,0,0,.75); opacity:0; transform:translateY(12px) scale(.98); transition:opacity .2s ease,transform .2s ease; }
+    #chatWindow.is-open { display:flex; opacity:1; transform:translateY(0) scale(1); }
+    .concierge-header { display:flex; flex:0 0 auto; align-items:center; justify-content:space-between; padding:14px 16px; border-bottom:1px solid rgba(245,196,81,.22); background:linear-gradient(135deg,#1d1d21,#0c0c0e); }
     .concierge-brand { display:flex; align-items:center; gap:11px; }
     .concierge-brand-icon { display:grid; width:36px; height:36px; place-items:center; border-radius:50%; background:#e50914; color:#fff; box-shadow:0 0 14px rgba(229,9,20,.4); }
     .concierge-brand h2 { margin:0; color:#fff; font-size:14px; font-weight:750; }
     .concierge-brand small { display:block; margin-top:3px; color:#ffd700; font-size:10px; }
     .concierge-close { display:grid; width:34px; height:34px; place-items:center; border:0; border-radius:8px; background:transparent; color:#aaa; font-size:17px; cursor:pointer; }
     .concierge-close:hover { background:rgba(255,255,255,.07); color:#fff; }
+    .concierge-header-actions { display:flex; align-items:center; gap:5px; }
+    .concierge-clear { padding:7px 9px; border:1px solid rgba(245,196,81,.2); border-radius:8px; background:rgba(245,196,81,.05); color:#e4c56f; font:inherit; font-size:10px; cursor:pointer; }
+    .concierge-clear:hover { background:rgba(245,196,81,.12); }
     #chatMessages { display:flex; flex:1 1 auto; flex-direction:column; gap:10px; min-height:0; padding:14px; overflow-y:auto; background:radial-gradient(ellipse at top left,rgba(229,9,20,.055),transparent 55%),#0c0d11; color:#f1f1f1; font-size:12px; }
     .concierge-message { max-width:88%; padding:10px 12px; border-radius:12px; line-height:1.55; overflow-wrap:anywhere; white-space:pre-wrap; }
+    .concierge-message time { display:block; margin-top:6px; color:#8790a0; font-size:9px; opacity:.9; }
     .concierge-message.bot { align-self:flex-start; border:1px solid rgba(229,9,20,.24); border-left:3px solid #e50914; border-top-left-radius:4px; background:#1b1d23; color:#e7e7e7; }
-    .concierge-message.user { align-self:flex-end; border:1px solid rgba(255,100,100,.25); border-bottom-right-radius:4px; background:linear-gradient(135deg,#f12732,#b20710); color:#fff; box-shadow:0 4px 14px rgba(229,9,20,.16); }
+    .concierge-message.user { align-self:flex-end; border:1px solid rgba(245,196,81,.22); border-bottom-right-radius:4px; background:linear-gradient(135deg,#72561b,#46350e); color:#fff; box-shadow:0 4px 14px rgba(245,196,81,.1); }
     .concierge-thinking { display:flex; align-items:center; gap:8px; color:#c3c4ca; font-style:italic; }
     .concierge-thinking-dots { display:inline-flex; gap:3px; }
     .concierge-thinking-dots i { width:4px; height:4px; border-radius:50%; background:#ef4444; animation:conciergePulse 1s infinite ease-in-out; }
     .concierge-thinking-dots i:nth-child(2) { animation-delay:.15s; }
     .concierge-thinking-dots i:nth-child(3) { animation-delay:.3s; }
     @keyframes conciergePulse { 0%,60%,100% { opacity:.35; transform:translateY(0); } 30% { opacity:1; transform:translateY(-3px); } }
-    .concierge-quick-replies { display:flex; flex:0 0 auto; flex-direction:column; gap:5px; max-height:158px; padding:9px 11px; overflow-y:auto; border-top:1px solid rgba(255,255,255,.06); background:#121317; }
+    .concierge-quick-replies { display:flex; flex:0 0 auto; flex-direction:column; gap:5px; max-height:112px; padding:9px 11px; overflow-y:auto; border-top:1px solid rgba(255,255,255,.06); background:#121317; }
     .concierge-quick-replies button { padding:7px 9px; border:1px solid rgba(229,9,20,.24); border-radius:8px; background:#1b1c21; color:#e9e9eb; font-family:inherit; font-size:10.5px; font-weight:500; line-height:1.35; text-align:left; cursor:pointer; transition:border-color .18s,background .18s; }
     .concierge-quick-replies button:hover { border-color:rgba(229,9,20,.65); background:#25262c; }
     .concierge-quick-replies button:disabled { opacity:.5; cursor:wait; }
@@ -115,7 +120,7 @@
 
 <!-- Cinematic Theater Chat Widget -->
 <div id="cinemaChatWidget">
-    <button id="chatToggleBtn" type="button" aria-label="Open CineWorld Concierge" aria-expanded="false" aria-controls="chatWindow">
+    <button id="chatToggleBtn" type="button" aria-label="Open Cinema AI" aria-expanded="false" aria-controls="chatWindow">
         <svg viewBox="0 0 100 100" aria-hidden="true">
             <circle cx="50" cy="18" r="5"></circle>
             <line x1="50" y1="23" x2="50" y2="33" stroke="#ffffff" stroke-width="4"></line>
@@ -128,29 +133,32 @@
         </svg>
     </button>
 
-    <section id="chatWindow" aria-label="CineWorld Concierge chat" aria-hidden="true">
+    <section id="chatWindow" aria-label="Cinema AI chat" aria-hidden="true">
         <header class="concierge-header">
             <div class="concierge-brand">
                 <span class="concierge-brand-icon"><i class="fa-solid fa-robot" aria-hidden="true"></i></span>
                 <div>
-                    <h2>CineWorld Concierge</h2>
-                    <small><i class="fa-solid fa-star" aria-hidden="true"></i> VIP Box Office Support</small>
+                    <h2>Cinema AI</h2>
+                    <small><i class="fa-solid fa-circle" aria-hidden="true"></i> Website knowledge assistant</small>
                 </div>
             </div>
-            <button type="button" class="concierge-close" id="chatCloseBtn" aria-label="Close chat"><i class="fa-solid fa-xmark"></i></button>
+            <div class="concierge-header-actions">
+                <button type="button" class="concierge-clear" id="chatClearBtn">Clear chat</button>
+                <button type="button" class="concierge-close" id="chatCloseBtn" aria-label="Close chat"><i class="fa-solid fa-xmark"></i></button>
+            </div>
         </header>
 
         <div id="chatMessages" role="log" aria-live="polite" aria-relevant="additions text">
-            <div class="concierge-message bot">🎬 Welcome to Cinema World! / सिनेमा वर्ल्डमा स्वागत छ!
-How can I help you today? / आज म तपाईंलाई कसरी मद्दत गर्न सक्छु?</div>
+            <div class="concierge-message bot" data-welcome>🎬 Namaste! I’m Cinema AI. I can answer from current movie listings and booking information.
+नमस्ते! म Cinema AI हुँ। हालका फिल्म सूची र बुकिङ जानकारीबाट जवाफ दिन्छु।</div>
         </div>
 
         <div class="concierge-quick-replies" role="group" aria-label="Quick questions">
-            <button type="button" data-question="Now Showing / अहिले हलमा के चलिरहेको छ?">🎬 Now Showing / अहिले हलमा के चलिरहेको छ?</button>
-            <button type="button" data-question="Ticket Prices / टिकटको मूल्य कति हो?">🎫 Ticket Prices / टिकटको मूल्य कति हो?</button>
-            <button type="button" data-question="How to Book / अनलाइन टिकट कसरी बुक गर्ने?">🎟️ How to Book / अनलाइन टिकट कसरी बुक गर्ने?</button>
-            <button type="button" data-question="Payment Methods / भुक्तानी कसरी गर्ने?">💳 Payment Methods / भुक्तानी कसरी गर्ने?</button>
-            <button type="button" data-question="Refund &amp; Cancellation / टिकट रद्द हुन्छ कि हुन्न?">❌ Refund &amp; Cancellation / टिकट रद्द हुन्छ कि हुन्न?</button>
+            <button type="button" data-question="Which movies are currently available?">🎬 Which movies are currently available?</button>
+            <button type="button" data-question="What are today's showtimes?">🕒 What are today's showtimes?</button>
+            <button type="button" data-question="How much does a ticket cost?">🎫 How much does a ticket cost?</button>
+            <button type="button" data-question="How do I use the payment QR?">💳 How do I use the payment QR?</button>
+            <button type="button" data-question="How can I view my booking history?">🎟️ How can I view my booking history?</button>
         </div>
 
         <form class="concierge-input-form" id="conciergeForm">
@@ -166,6 +174,7 @@ How can I help you today? / आज म तपाईंलाई कसरी म
     const chatWindow = document.getElementById('chatWindow');
     const toggleButton = document.getElementById('chatToggleBtn');
     const closeButton = document.getElementById('chatCloseBtn');
+    const clearButton = document.getElementById('chatClearBtn');
     const messagesElement = document.getElementById('chatMessages');
     const form = document.getElementById('conciergeForm');
     const input = document.getElementById('chatInput');
@@ -173,12 +182,20 @@ How can I help you today? / आज म तपाईंलाई कसरी म
     const quickReplyButtons = Array.from(document.querySelectorAll('.concierge-quick-replies [data-question]'));
     const conversationHistory = [];
     let waitingForReply = false;
+    let closeTimer = null;
 
     function setChatOpen(open) {
-        chatWindow.style.display = open ? 'flex' : 'none';
+        window.clearTimeout(closeTimer);
+        if (open) {
+            chatWindow.style.display = 'flex';
+            window.requestAnimationFrame(() => chatWindow.classList.add('is-open'));
+        } else {
+            chatWindow.classList.remove('is-open');
+            closeTimer = window.setTimeout(() => { chatWindow.style.display = 'none'; }, 210);
+        }
         chatWindow.setAttribute('aria-hidden', String(!open));
         toggleButton.setAttribute('aria-expanded', String(open));
-        toggleButton.setAttribute('aria-label', open ? 'Close CineWorld Concierge' : 'Open CineWorld Concierge');
+        toggleButton.setAttribute('aria-label', open ? 'Close Cinema AI' : 'Open Cinema AI');
         if (open) input.focus();
     }
 
@@ -186,15 +203,40 @@ How can I help you today? / आज म तपाईंलाई कसरी म
         const bubble = document.createElement('div');
         bubble.className = `concierge-message ${role}${extraClass ? ' ' + extraClass : ''}`;
         bubble.textContent = text;
+        if (!extraClass) {
+            const time = document.createElement('time');
+            time.dateTime = new Date().toISOString();
+            time.textContent = new Intl.DateTimeFormat('en-NP', {
+                hour: 'numeric',
+                minute: '2-digit',
+                timeZone: 'Asia/Kathmandu'
+            }).format(new Date());
+            bubble.appendChild(time);
+        }
         messagesElement.appendChild(bubble);
         messagesElement.scrollTop = messagesElement.scrollHeight;
         return bubble;
     }
 
+    function appendTimestamp(element) {
+        const time = document.createElement('time');
+        time.dateTime = new Date().toISOString();
+        time.textContent = new Intl.DateTimeFormat('en-NP', {
+            hour: 'numeric',
+            minute: '2-digit',
+            timeZone: 'Asia/Kathmandu'
+        }).format(new Date());
+        element.appendChild(time);
+    }
+
+    const welcomeMessage = messagesElement.querySelector('[data-welcome]');
+    if (welcomeMessage) appendTimestamp(welcomeMessage);
+
     function setWaiting(waiting) {
         waitingForReply = waiting;
         sendButton.disabled = waiting;
         input.disabled = waiting;
+        clearButton.disabled = waiting;
         quickReplyButtons.forEach((button) => { button.disabled = waiting; });
     }
 
@@ -241,6 +283,13 @@ How can I help you today? / आज म तपाईंलाई कसरी म
 
     toggleButton.addEventListener('click', () => setChatOpen(chatWindow.getAttribute('aria-hidden') === 'true'));
     closeButton.addEventListener('click', () => setChatOpen(false));
+    clearButton.addEventListener('click', () => {
+        if (waitingForReply) return;
+        conversationHistory.length = 0;
+        messagesElement.replaceChildren();
+        appendMessage('bot', '🎬 Namaste! I’m Cinema AI. I can answer from current movie listings and booking information.\nनमस्ते! म Cinema AI हुँ। हालका फिल्म सूची र बुकिङ जानकारीबाट जवाफ दिन्छु।');
+        input.focus();
+    });
     form.addEventListener('submit', (event) => {
         event.preventDefault();
         const message = input.value;

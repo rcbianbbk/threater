@@ -6,13 +6,11 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 
 if (!theaterIsAdminSession()) {
-    header('Location: admin_login.php');
-    exit();
+    theaterRedirect('admin_login.php');
 }
 
 $_SESSION['admin_flash'] = [
     'type' => 'error',
     'message' => 'The legacy movie setup script is disabled to protect existing movies and bookings. Use the dashboard to manage movies.',
 ];
-header('Location: dashboard.php?tab=moviesTab');
-exit();
+theaterRedirect('dashboard.php?tab=moviesTab');
