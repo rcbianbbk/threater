@@ -12,6 +12,10 @@ if (!isset($_SESSION['user_id'])) {
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    if (!theaterVerifySessionCsrfToken('booking_csrf', $_POST['csrf_token'] ?? null)) {
+        http_response_code(403);
+        exit('Your booking session expired. Reload the page and try again.');
+    }
     $movie_id = intval($_POST['movie_id'] ?? 0);
     $selected_seats_raw = trim($_POST['selected_seats'] ?? '');
     $selected_showtime = trim($_POST['show_time'] ?? '');
@@ -87,57 +91,45 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         theaterRedirect('book.php?movie_id=' . $movie_id . '&show_time=' . urlencode($selected_showtime) . '&date=' . urlencode($show_date));
     }
 
-    // Re-verify if any seats were booked concurrently
-    $fresh_booked_seats = [];
-    $stmt_check = $conn->prepare("
-        SELECT seat_number
-        FROM bookings
-        WHERE movie_id = ?
-          AND COALESCE(show_date, DATE(booking_date)) = ?
-          AND show_time = ?
-          AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled')
-          AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')
-    ");
-    $stmt_check->bind_param("iss", $movie_id, $show_date, $selected_showtime);
-    $stmt_check->execute();
-    $check_res = $stmt_check->get_result();
-    if ($check_res) {
-        while ($row = $check_res->fetch_assoc()) {
-            foreach (explode(',', $row['seat_number']) as $s) {
-                $c = trim($s);
-                if (!empty($c)) $fresh_booked_seats[] = $c;
-            }
-        }
-    }
-
-    $conflict = false;
-    foreach ($seat_array as $st) {
-        if (in_array($st, $fresh_booked_seats)) {
-            $conflict = true;
-            break;
-        }
-    }
-
-    if ($conflict) {
-        $_SESSION['booking_error'] = "One or more selected seats have just been booked by someone else. Please choose different seats.";
-        theaterRedirect('book.php?movie_id=' . $movie_id . '&show_time=' . urlencode($selected_showtime) . '&date=' . urlencode($show_date));
-    }
-
     // Calculate total amount
     $total_seats = count($seat_array);
     $total_amount = $total_seats * $unit_price;
     $joined_seats = implode(', ', $seat_array);
     $ticket_code = 'CW-' . strtoupper(substr(md5(uniqid(rand(), true)), 0, 8));
 
-    // Insert booking into database securely
-    $stmt = $conn->prepare("INSERT INTO bookings (user_id, movie_id, seat_number, show_time, show_date, total_amount, payment_method, payment_status, transaction_id, ticket_code) VALUES (?, ?, ?, ?, ?, ?, ?, 'Success', ?, ?)");
-    $stmt->bind_param("iisssdsss", $_SESSION['user_id'], $movie_id, $joined_seats, $selected_showtime, $show_date, $total_amount, $payment_method, $txn_id, $ticket_code);
+    $bookingTransactionStarted = false;
+    try {
+        $conn->begin_transaction();
+        $bookingTransactionStarted = true;
+        $availability = theaterLockScreeningSeats($conn, $movie_id, $show_date, $selected_showtime, $seat_array);
+        if (!$availability['exists']) {
+            $conn->rollback();
+            $bookingTransactionStarted = false;
+            $_SESSION['booking_error'] = 'The selected movie is no longer available.';
+            theaterRedirect('index.php');
+        }
+        if ($availability['conflicts']) {
+            $conn->rollback();
+            $bookingTransactionStarted = false;
+            $_SESSION['booking_error'] = "One or more selected seats have just been booked by someone else. Please choose different seats.";
+            theaterRedirect('book.php?movie_id=' . $movie_id . '&show_time=' . urlencode($selected_showtime) . '&date=' . urlencode($show_date));
+        }
 
-    if ($stmt->execute()) {
+        $stmt = $conn->prepare("INSERT INTO bookings (user_id, movie_id, seat_number, show_time, show_date, total_amount, payment_method, payment_status, transaction_id, ticket_code) VALUES (?, ?, ?, ?, ?, ?, ?, 'Success', ?, ?)");
+        $stmt->bind_param("iisssdsss", $_SESSION['user_id'], $movie_id, $joined_seats, $selected_showtime, $show_date, $total_amount, $payment_method, $txn_id, $ticket_code);
+        $stmt->execute();
         $booking_id = $conn->insert_id;
+        $notification = 'Booking #' . $booking_id . ' confirmed for ' . (string)$show_date . ' at ' . $selected_showtime . '. Payment status: Success.';
+        theaterCreateUserNotification($conn, (int)$_SESSION['user_id'], $notification, 'booking_confirmation');
+        $conn->commit();
+        $bookingTransactionStarted = false;
         theaterRedirect('ticket.php?id=' . $booking_id);
-    } else {
-        $_SESSION['booking_error'] = "Database error: " . $conn->error;
+    } catch (Throwable $exception) {
+        if ($bookingTransactionStarted) {
+            $conn->rollback();
+        }
+        error_log('Booking transaction failed: ' . $exception->getMessage());
+        $_SESSION['booking_error'] = 'The booking could not be completed. Please refresh seat availability and try again.';
         theaterRedirect('book.php?movie_id=' . $movie_id);
     }
 } else {

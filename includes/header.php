@@ -15,6 +15,11 @@ $signup_redirect = theaterSafeLocalRedirect($_SERVER['REQUEST_URI'] ?? 'index.ph
 // Handle AJAX Request to Mark Notifications as Read & Set Count to 0
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'mark_notifications_read') {
     header('Content-Type: application/json');
+    if (!theaterVerifySessionCsrfToken('notifications_csrf', $_POST['csrf_token'] ?? null)) {
+        http_response_code(403);
+        echo json_encode(['status' => 'error']);
+        exit();
+    }
     if ($notifications_table_available && isset($_SESSION['user_id'])) {
         $uid = intval($_SESSION['user_id']);
         $stmt = $conn->prepare("UPDATE notifications SET is_read = 1 WHERE user_id = ? AND is_read = 0");
@@ -44,6 +49,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['popup_user_signup']))
 
 $current_user = null;
 $user_avatar_initial = "";
+$notification_csrf = '';
 
 if (isset($_SESSION['user_id'])) {
     $uid = intval($_SESSION['user_id']);
@@ -53,6 +59,7 @@ if (isset($_SESSION['user_id'])) {
     $current_user = $user_stmt->get_result()->fetch_assoc();
     if ($current_user) {
         $user_avatar_initial = strtoupper(substr(trim($current_user['name']), 0, 1));
+        $notification_csrf = theaterSessionCsrfToken('notifications_csrf');
     }
 }
 
@@ -175,6 +182,8 @@ $current_script = basename($_SERVER['PHP_SELF']);
                             <i class="fa-solid fa-ticket"></i> View Bookings
                         </a>
                     </li>
+                    <li><a href="wishlist.php" class="nav-link" style="color:<?= $current_script === 'wishlist.php' ? '#d4af37' : '#b3b3b3' ?>;"><i class="fa-regular fa-heart"></i> Wishlist</a></li>
+                    <li><a href="notifications.php" class="nav-link" style="color:<?= $current_script === 'notifications.php' ? '#d4af37' : '#b3b3b3' ?>;"><i class="fa-regular fa-bell"></i> Notifications</a></li>
                 <?php endif; ?>
                 <li class="theme-menu-item">
                     <label class="sr-only" for="storefrontThemeSelect">Color theme</label>
@@ -272,7 +281,10 @@ $current_script = basename($_SERVER['PHP_SELF']);
                     fetch('', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                        body: 'action=mark_notifications_read'
+                        body: new URLSearchParams({
+                            action: 'mark_notifications_read',
+                            csrf_token: <?= json_encode($notification_csrf, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT) ?>
+                        })
                     })
                     .then(response => response.json())
                     .then(data => {

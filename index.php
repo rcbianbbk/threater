@@ -43,7 +43,7 @@ if ($rating_user_id > 0) {
         JOIN movies m ON m.id = v.movie_id
         LEFT JOIN (
             SELECT movie_id, AVG(rating) AS average_rating, COUNT(*) AS rating_count
-            FROM movie_ratings WHERE is_approved = 1 GROUP BY movie_id
+            FROM movie_ratings WHERE is_approved = 1 AND review_status = 'approved' GROUP BY movie_id
         ) r ON r.movie_id = m.id
         WHERE v.user_id = ?
         ORDER BY v.viewed_at DESC
@@ -268,7 +268,7 @@ if (!empty($featured_movie['release_date'])) {
 }
 
 // Collect unique genres for filter chips (supports '/' or ',' separators)
-$genres = ['All'];
+$genres = [];
 $catalog_languages = [];
 $catalog_years = [];
 $all_genres_res = $conn->query("SELECT DISTINCT genre FROM movies WHERE genre IS NOT NULL AND genre != ''");
@@ -281,19 +281,19 @@ if ($all_genres_res) {
             if ($trimmed && !in_array($trimmed, $genres)) {
                 $genres[] = $trimmed;
             }
-            $languages_result = $conn->query("SELECT DISTINCT language FROM movies WHERE language IS NOT NULL AND TRIM(language) <> '' ORDER BY language");
-            if ($languages_result) {
-                while ($language_row = $languages_result->fetch_assoc()) {
-                    $catalog_languages[] = trim((string)$language_row['language']);
-                }
-            }
-            $years_result = $conn->query("SELECT DISTINCT YEAR(release_date) AS release_year FROM movies WHERE release_date IS NOT NULL ORDER BY release_year DESC");
-            if ($years_result) {
-                while ($year_row = $years_result->fetch_assoc()) {
-                    $catalog_years[] = (int)$year_row['release_year'];
-                }
-            }
         }
+    }
+}
+$languages_result = $conn->query("SELECT DISTINCT language FROM movies WHERE language IS NOT NULL AND TRIM(language) <> '' ORDER BY language");
+if ($languages_result) {
+    while ($language_row = $languages_result->fetch_assoc()) {
+        $catalog_languages[] = trim((string)$language_row['language']);
+    }
+}
+$years_result = $conn->query("SELECT DISTINCT YEAR(release_date) AS release_year FROM movies WHERE release_date IS NOT NULL ORDER BY release_year DESC");
+if ($years_result) {
+    while ($year_row = $years_result->fetch_assoc()) {
+        $catalog_years[] = (int)$year_row['release_year'];
     }
 }
 
@@ -305,7 +305,7 @@ $featured_poster = $featured_movie
     : 'assets/images/movie-poster-placeholder.svg';
 ?>
 
-<main class="home-page" style="background-color: #0c0c0c; color: #e5e5e5; min-height: 100vh;">
+<main class="home-page">
     <!-- Hero Spotlight Banner -->
     <?php if($featured_movie): ?>
     <section class="container hero-section" style="padding-top: 20px; margin-bottom: 40px;">
@@ -393,8 +393,9 @@ $featured_poster = $featured_movie
 
         <!-- Filter Chips -->
         <div class="genre-filters" style="display: flex; gap: 10px; overflow-x: auto; padding-bottom: 10px; margin-bottom: 25px;">
+            <button class="genre-filter-btn is-active" data-genre-filter="All" type="button">All genres</button>
             <?php foreach(array_slice($genres, 0, 8) as $index => $gn): ?>
-                <button class="genre-filter-btn" data-genre-filter="<?= htmlspecialchars($gn, ENT_QUOTES, 'UTF-8') ?>" style="padding: 8px 16px; border-radius: 20px; font-size: 13px; cursor: pointer; white-space: nowrap; border: 1px solid <?= ($index === 0) ? '#e50914' : 'rgba(255,255,255,0.2)' ?>; background: <?= ($index === 0) ? '#e50914' : '#141414' ?>; color: #fff; transition: 0.2s;">
+                <button class="genre-filter-btn" data-genre-filter="<?= htmlspecialchars($gn, ENT_QUOTES, 'UTF-8') ?>" type="button">
                     <?= htmlspecialchars($gn) ?>
                 </button>
             <?php endforeach; ?>
@@ -497,15 +498,16 @@ $featured_poster = $featured_movie
                                 $movie_description = substr($movie_description, 0, 157) . '...';
                             }
                         ?>
-                            <article class="movie-card premium-movie-card" data-title="<?= htmlspecialchars(mb_strtolower((string)$m['title'], 'UTF-8'), ENT_QUOTES, 'UTF-8') ?>" data-genre="<?= htmlspecialchars(mb_strtolower((string)$m['genre'], 'UTF-8'), ENT_QUOTES, 'UTF-8') ?>" data-language="<?= htmlspecialchars(mb_strtolower($movie_language, 'UTF-8'), ENT_QUOTES, 'UTF-8') ?>" data-rating="<?= $rating === null ? '' : number_format($rating, 1, '.', '') ?>" data-year="<?= htmlspecialchars($movie_year, ENT_QUOTES, 'UTF-8') ?>" data-status="<?= $movie_status_filter ?>" data-popularity="<?= (int)$m['booking_count'] ?>" data-added="<?= htmlspecialchars((string)($m['created_at'] ?? ''), ENT_QUOTES, 'UTF-8') ?>" style="background:#141414; border:1px solid rgba(255,255,255,0.1); border-radius:12px; overflow:hidden; display:flex; flex-direction:column;">
-                                <div class="movie-poster-wrap" style="position:relative; height:360px; overflow:hidden;">
-                                    <img class="movie-poster-image" src="<?= htmlspecialchars($poster, ENT_QUOTES, 'UTF-8') ?>" alt="<?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>" style="width:100%; height:100%; object-fit:cover;" onerror="this.onerror=null;this.src='assets/images/movie-poster-placeholder.svg'">
+                            <article class="movie-card premium-movie-card" data-movie-id="<?= (int)$m['id'] ?>" data-title="<?= htmlspecialchars(mb_strtolower((string)$m['title'], 'UTF-8'), ENT_QUOTES, 'UTF-8') ?>" data-genre="<?= htmlspecialchars(mb_strtolower((string)$m['genre'], 'UTF-8'), ENT_QUOTES, 'UTF-8') ?>" data-language="<?= htmlspecialchars(mb_strtolower($movie_language, 'UTF-8'), ENT_QUOTES, 'UTF-8') ?>" data-rating="<?= $rating === null ? '' : number_format($rating, 1, '.', '') ?>" data-year="<?= htmlspecialchars($movie_year, ENT_QUOTES, 'UTF-8') ?>" data-status="<?= $movie_status_filter ?>" data-popularity="<?= (int)$m['booking_count'] ?>" data-added="<?= htmlspecialchars((string)($m['created_at'] ?? ''), ENT_QUOTES, 'UTF-8') ?>">
+                                <div class="movie-poster-wrap">
+                                    <img class="movie-poster-image" src="<?= htmlspecialchars($poster, ENT_QUOTES, 'UTF-8') ?>" alt="<?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>" loading="lazy" onerror="this.onerror=null;this.src='assets/images/movie-poster-placeholder.svg'">
                                     <div style="position:absolute; top:12px; left:12px; right:12px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
                                         <span class="movie-status-badge <?= $is_coming_soon || $is_previous ? 'coming-soon' : '' ?>" style="background:<?= $is_previous ? 'rgba(100,116,139,0.95)' : ($is_coming_soon ? 'rgba(245,158,11,0.95)' : 'rgba(229,9,20,0.9)') ?>; color:#fff; padding:4px 10px; font-size:10px; font-weight:bold; border-radius:4px;">
                                             <?= $is_previous ? ($is_today_expired ? "TODAY'S SHOWS ENDED" : 'PREVIOUS MOVIE') : ($is_coming_soon ? 'COMING SOON' : 'NOW SHOWING') ?>
                                         </span>
                                         <span class="movie-rating-badge movie-card-rating">
                                             <?php if ($rating !== null): ?><span class="movie-rating-stars"><?= theaterRatingStarsHtml($rating) ?></span><span><?= number_format($rating, 1) ?>/5</span><small><?= (int)($m['rating_count'] ?? 0) ?> reviews</small><?php else: ?><span>Not rated</span><?php endif; ?>
+                                        </span>
                                     </div>
                                     <?php if ($is_coming_soon): ?>
                                         <div class="movie-preorder-ribbon">
@@ -520,11 +522,11 @@ $featured_poster = $featured_movie
                                     <?php endif; ?>
                                 </div>
 
-                                <div style="padding:16px; display:flex; flex-direction:column; flex:1; justify-content:space-between;">
+                                <div class="premium-movie-body">
                                     <div>
-                                        <h3 style="font-size:18px; color:#fff; margin-bottom:6px; font-weight:700;"><a class="movie-title-link" href="movie.php?id=<?= (int)$m['id'] ?>"><?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?></a></h3>
-                                        <div style="display:flex; align-items:center; gap:8px; font-size:12px; color:#aaa; margin-bottom:10px;">
-                                            <span style="color:#ffd700;"><?= htmlspecialchars($primary_genre, ENT_QUOTES, 'UTF-8') ?></span>
+                                        <h3 class="premium-movie-title"><a class="movie-title-link" href="movie.php?id=<?= (int)$m['id'] ?>"><?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?></a></h3>
+                                        <div class="premium-movie-meta">
+                                            <span><?= htmlspecialchars($primary_genre, ENT_QUOTES, 'UTF-8') ?></span>
                                             <?php if ($movie_year !== ''): ?><span>· <?= htmlspecialchars($movie_year, ENT_QUOTES, 'UTF-8') ?></span><?php endif; ?>
                                             <span><i class="fa-regular fa-clock"></i> <?= (int)$m['duration'] ?>m</span>
                                             <?php if (!empty($m['age_rating'])): ?><span><?= htmlspecialchars((string)$m['age_rating'], ENT_QUOTES, 'UTF-8') ?></span><?php endif; ?>
@@ -532,9 +534,9 @@ $featured_poster = $featured_movie
                                         <p class="premium-movie-description"><?= htmlspecialchars($movie_description !== '' ? $movie_description : 'Movie description is not available yet.', ENT_QUOTES, 'UTF-8') ?></p>
                                     </div>
 
-                                    <div class="movie-price-actions" style="display:flex; justify-content:space-between; align-items:center; border-top:1px solid rgba(255,255,255,0.08); padding-top:12px;">
-                                        <div style="color:#fff; font-size:15px; font-weight:700;">
-                                            <small style="color:#e50914; font-size:11px;">Rs.</small> <?= number_format((float)$m['price'], 2) ?>
+                                    <div class="movie-price-actions">
+                                        <div class="premium-movie-price">
+                                            <small>Rs.</small> <?= number_format((float)$m['price'], 2) ?>
                                         </div>
                                         <div style="display:flex; gap:6px;">
                                             <?php if ($trailer_video_id !== ''): ?>
@@ -548,8 +550,8 @@ $featured_poster = $featured_movie
                                                 <i class="fa-regular fa-star"></i> Rate
                                             </a>
                                             <?php if (!$is_previous): ?>
-                                                <a href="book.php?movie_id=<?= (int)$m['id'] ?>" onclick="handleBooking(event, this.href)" style="background:#e50914; color:#fff; padding:6px 12px; border-radius:6px; text-decoration:none; font-size:12px; font-weight:600;">
-                                                    <i class="fa-solid fa-ticket"></i> <?= $is_coming_soon ? 'Pre-Order' : 'Book' ?>
+                                                <a class="movie-book-button" href="book.php?movie_id=<?= (int)$m['id'] ?>" onclick="handleBooking(event, this.href)">
+                                                    <i class="fa-solid fa-ticket"></i> <?= $is_coming_soon ? 'Pre-Order' : 'Book Tickets' ?>
                                                 </a>
                                             <?php else: ?>
                                                 <span class="movie-expired-label" aria-disabled="true">Not bookable</span>
@@ -609,7 +611,7 @@ $featured_poster = $featured_movie
         <span class="auth-prompt-icon"><i class="fa-solid fa-ticket" aria-hidden="true"></i></span>
         <p class="home-eyebrow"><span></span> YOUR CINEMA EXPERIENCE</p>
         <h2 id="authPromptTitle">Sign in to Continue</h2>
-        <p id="authPromptMessage">Please sign in to your account to access this feature and enjoy your cinema experience.</p>
+        <p id="authPromptMessage">Join our cinema experience to book tickets, manage your bookings, and enjoy exclusive features.</p>
         <div class="auth-prompt-actions">
             <a class="btn btn-primary" id="authPromptLogin" href="<?= htmlspecialchars(theaterUrl('login.php'), ENT_QUOTES, 'UTF-8') ?>">Sign In</a>
             <a class="btn btn-outline" id="authPromptSignup" href="<?= htmlspecialchars(theaterUrl('signup.php'), ENT_QUOTES, 'UTF-8') ?>">Create Account</a>
@@ -633,6 +635,21 @@ $featured_poster = $featured_movie
 <script>
 const isLoggedIn = <?= $is_logged_in ?>;
 let pendingBookingUrl = '';
+function showCatalogToast(message) {
+    let toast = document.getElementById('catalogToast');
+    if (!toast) {
+        toast = document.createElement('div');
+        toast.id = 'catalogToast';
+        toast.className = 'catalog-toast';
+        toast.setAttribute('role', 'status');
+        toast.setAttribute('aria-live', 'polite');
+        document.body.appendChild(toast);
+    }
+    toast.textContent = message;
+    toast.classList.add('is-visible');
+    window.clearTimeout(toast.hideTimer);
+    toast.hideTimer = window.setTimeout(() => toast.classList.remove('is-visible'), 2600);
+}
 
 function handleBooking(event, targetUrl) {
     event.preventDefault();
@@ -686,10 +703,10 @@ function closeAuthPrompt() {
         }
     }, 240);
 }
-authPromptClose.addEventListener('click', closeAuthPrompt);
 authPrompt.addEventListener('click', (event) => {
     if (event.target === authPrompt) closeAuthPrompt();
 });
+authPromptClose.addEventListener('click', closeAuthPrompt);
 document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && !authPrompt.hidden) closeAuthPrompt();
     if (event.key === 'Tab' && !authPrompt.hidden) {
@@ -723,11 +740,8 @@ let currentGenre = 'All';
 function filterGenre(genre, btnElement) {
     currentGenre = genre;
     document.querySelectorAll('.genre-filter-btn').forEach(btn => {
-        btn.style.background = '#141414';
-        btn.style.borderColor = 'rgba(255,255,255,0.2)';
+        btn.classList.toggle('is-active', btn === btnElement);
     });
-    btnElement.style.background = '#e50914';
-    btnElement.style.borderColor = '#e50914';
     filterMovies();
 }
 
@@ -736,24 +750,66 @@ document.querySelectorAll('.genre-filter-btn').forEach((button) => {
 });
 
 document.getElementById('movieSearch').addEventListener('input', filterMovies);
+['ratingFilter', 'yearFilter', 'languageFilter', 'availabilityFilter', 'movieSort'].forEach((id) => {
+    document.getElementById(id).addEventListener('change', filterMovies);
+});
 
 document.querySelectorAll('[data-trailer-url]').forEach((button) => {
     button.addEventListener('click', () => openTrailer(button.dataset.trailerTitle, button.dataset.trailerUrl));
 });
 
+document.addEventListener('submit', async (event) => {
+    const form = event.target.closest('.wishlist-card-form');
+    if (!form) return;
+    event.preventDefault();
+    const button = form.querySelector('button');
+    button.disabled = true;
+    try {
+        const response = await fetch(form.action, {
+            method: 'POST',
+            headers: { 'Accept': 'application/json' },
+            body: new FormData(form),
+            credentials: 'same-origin'
+        });
+        const result = await response.json();
+        if (!response.ok || !result || typeof result.saved !== 'boolean') {
+            throw new Error('Wishlist update failed.');
+        }
+        button.classList.toggle('is-saved', result.saved);
+        button.setAttribute('aria-pressed', String(result.saved));
+        button.setAttribute('aria-label', result.saved ? 'Remove from wishlist' : 'Add to wishlist');
+        button.innerHTML = `<i class="${result.saved ? 'fa-solid' : 'fa-regular'} fa-heart"></i>`;
+        form.elements.action.value = 'toggle';
+        showCatalogToast(result.saved ? 'Added to your wishlist.' : 'Removed from your wishlist.');
+    } catch (error) {
+        showCatalogToast('Wishlist could not be updated. Please try again.');
+    } finally {
+        button.disabled = false;
+    }
+});
+
 function filterMovies() {
-    let query = document.getElementById('movieSearch').value.toLowerCase().trim();
+    const query = document.getElementById('movieSearch').value.toLowerCase().trim();
+    const minRating = Number(document.getElementById('ratingFilter').value || 0);
+    const selectedYear = document.getElementById('yearFilter').value;
+    const selectedLanguage = document.getElementById('languageFilter').value.toLowerCase();
+    const selectedAvailability = document.getElementById('availabilityFilter').value;
     let cards = document.querySelectorAll('#moviesGrid .movie-card');
     let visibleCount = 0;
 
     cards.forEach(card => {
-        let title = card.getAttribute('data-title') || '';
-        let genre = card.getAttribute('data-genre') || '';
+        const title = card.dataset.title || '';
+        const genre = card.dataset.genre || '';
+        const language = card.dataset.language || '';
+        const rating = Number(card.dataset.rating || 0);
+        const matchQuery = title.includes(query) || genre.includes(query) || language.includes(query);
+        const matchGenre = currentGenre === 'All' || genre.includes(currentGenre.toLowerCase());
+        const matchRating = minRating === 0 || rating >= minRating;
+        const matchYear = selectedYear === '' || card.dataset.year === selectedYear;
+        const matchLanguage = selectedLanguage === '' || language === selectedLanguage;
+        const matchAvailability = selectedAvailability === '' || card.dataset.status === selectedAvailability;
 
-        let matchQuery = (title.includes(query) || genre.includes(query));
-        let matchGenre = (currentGenre === 'All' || genre.includes(currentGenre.toLowerCase()));
-
-        if (matchQuery && matchGenre) {
+        if (matchQuery && matchGenre && matchRating && matchYear && matchLanguage && matchAvailability) {
             card.style.display = 'flex';
             visibleCount++;
         } else {
@@ -762,6 +818,14 @@ function filterMovies() {
     });
 
     document.querySelectorAll('#moviesGrid .movie-group').forEach(section => {
+        const sort = document.getElementById('movieSort').value;
+        const groupCards = Array.from(section.querySelectorAll('.movie-card'));
+        groupCards.sort((first, second) => {
+            if (sort === 'popular') return Number(second.dataset.popularity) - Number(first.dataset.popularity);
+            if (sort === 'top-rated') return Number(second.dataset.rating || 0) - Number(first.dataset.rating || 0);
+            const addedOrder = (second.dataset.added || '').localeCompare(first.dataset.added || '');
+            return addedOrder || Number(second.dataset.movieId || 0) - Number(first.dataset.movieId || 0);
+        }).forEach(card => section.querySelector('.movie-group-grid').appendChild(card));
         const hasVisibleCards = Array.from(section.querySelectorAll('.movie-card'))
             .some(card => card.style.display !== 'none');
         section.style.display = hasVisibleCards ? '' : 'none';

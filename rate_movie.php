@@ -41,6 +41,7 @@ $current_rating_stmt->close();
 $current_rating = $current_rating_row ? (float)$current_rating_row['rating'] : null;
 $review_text = (string)($current_rating_row['review'] ?? '');
 $review_pending = $current_rating_row && ($current_rating_row['review_status'] ?? 'approved') !== 'approved';
+$review_rejected = $current_rating_row && ($current_rating_row['review_status'] ?? '') === 'rejected';
 
 $csrf_token = $_SESSION['movie_rating_csrf'] ?? '';
 if (!is_string($csrf_token) || strlen($csrf_token) !== 64) {
@@ -128,7 +129,7 @@ include 'includes/header.php';
             <div class="alert alert-danger" role="alert"><?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?></div>
         <?php endif; ?>
         <?php if ($review_pending): ?>
-            <p class="rating-moderation-note" role="status">Your latest review is awaiting admin approval and is visible only to you until reviewed.</p>
+            <p class="rating-moderation-note" role="status"><?= $review_rejected ? 'Your previous review was not approved. Update it and resubmit for admin review.' : 'Your latest review is awaiting admin approval and is visible only to you until reviewed.' ?></p>
         <?php endif; ?>
 
         <form method="POST" class="rating-form">

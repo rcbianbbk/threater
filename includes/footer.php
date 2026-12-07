@@ -68,56 +68,6 @@
     </div>
 </footer>
 
-<style>
-    #cinemaChatWidget { position:fixed; right:24px; bottom:24px; z-index:2147483647; font-family:inherit; }
-    #chatToggleBtn { display:grid; width:60px; height:60px; place-items:center; padding:0; border:2px solid rgba(255,215,0,.4); border-radius:50%; background:linear-gradient(135deg,#e50914,#b20710); box-shadow:0 6px 25px rgba(229,9,20,.55); cursor:pointer; transition:transform .2s,box-shadow .2s; }
-    #chatToggleBtn:hover { transform:translateY(-2px); box-shadow:0 9px 28px rgba(229,9,20,.7); }
-    #chatToggleBtn svg { width:36px; height:36px; fill:#fff; }
-    #chatWindow { position:absolute; right:0; bottom:74px; display:none; width:min(390px,calc(100vw - 32px)); height:min(600px,calc(100dvh - 112px)); min-height:420px; flex-direction:column; overflow:hidden; border:1px solid rgba(245,196,81,.28); border-radius:18px; background:#0b0c10; box-shadow:0 18px 50px rgba(0,0,0,.75); opacity:0; transform:translateY(12px) scale(.98); transition:opacity .2s ease,transform .2s ease; }
-    #chatWindow.is-open { display:flex; opacity:1; transform:translateY(0) scale(1); }
-    .concierge-header { display:flex; flex:0 0 auto; align-items:center; justify-content:space-between; padding:14px 16px; border-bottom:1px solid rgba(245,196,81,.22); background:linear-gradient(135deg,#1d1d21,#0c0c0e); }
-    .concierge-brand { display:flex; align-items:center; gap:11px; }
-    .concierge-brand-icon { display:grid; width:36px; height:36px; place-items:center; border-radius:50%; background:#e50914; color:#fff; box-shadow:0 0 14px rgba(229,9,20,.4); }
-    .concierge-brand h2 { margin:0; color:#fff; font-size:14px; font-weight:750; }
-    .concierge-brand small { display:block; margin-top:3px; color:#ffd700; font-size:10px; }
-    .concierge-close { display:grid; width:34px; height:34px; place-items:center; border:0; border-radius:8px; background:transparent; color:#aaa; font-size:17px; cursor:pointer; }
-    .concierge-close:hover { background:rgba(255,255,255,.07); color:#fff; }
-    .concierge-header-actions { display:flex; align-items:center; gap:5px; }
-    .concierge-clear { padding:7px 9px; border:1px solid rgba(245,196,81,.2); border-radius:8px; background:rgba(245,196,81,.05); color:#e4c56f; font:inherit; font-size:10px; cursor:pointer; }
-    .concierge-clear:hover { background:rgba(245,196,81,.12); }
-    #chatMessages { display:flex; flex:1 1 auto; flex-direction:column; gap:10px; min-height:0; padding:14px; overflow-y:auto; background:radial-gradient(ellipse at top left,rgba(229,9,20,.055),transparent 55%),#0c0d11; color:#f1f1f1; font-size:12px; }
-    .concierge-message { max-width:88%; padding:10px 12px; border-radius:12px; line-height:1.55; overflow-wrap:anywhere; white-space:pre-wrap; }
-    .concierge-message time { display:block; margin-top:6px; color:#8790a0; font-size:9px; opacity:.9; }
-    .concierge-message.bot { align-self:flex-start; border:1px solid rgba(229,9,20,.24); border-left:3px solid #e50914; border-top-left-radius:4px; background:#1b1d23; color:#e7e7e7; }
-    .concierge-message.user { align-self:flex-end; border:1px solid rgba(245,196,81,.22); border-bottom-right-radius:4px; background:linear-gradient(135deg,#72561b,#46350e); color:#fff; box-shadow:0 4px 14px rgba(245,196,81,.1); }
-    .concierge-thinking { display:flex; align-items:center; gap:8px; color:#c3c4ca; font-style:italic; }
-    .concierge-thinking-dots { display:inline-flex; gap:3px; }
-    .concierge-thinking-dots i { width:4px; height:4px; border-radius:50%; background:#ef4444; animation:conciergePulse 1s infinite ease-in-out; }
-    .concierge-thinking-dots i:nth-child(2) { animation-delay:.15s; }
-    .concierge-thinking-dots i:nth-child(3) { animation-delay:.3s; }
-    @keyframes conciergePulse { 0%,60%,100% { opacity:.35; transform:translateY(0); } 30% { opacity:1; transform:translateY(-3px); } }
-    .concierge-quick-replies { display:flex; flex:0 0 auto; flex-direction:column; gap:5px; max-height:112px; padding:9px 11px; overflow-y:auto; border-top:1px solid rgba(255,255,255,.06); background:#121317; }
-    .concierge-quick-replies button { padding:7px 9px; border:1px solid rgba(229,9,20,.24); border-radius:8px; background:#1b1c21; color:#e9e9eb; font-family:inherit; font-size:10.5px; font-weight:500; line-height:1.35; text-align:left; cursor:pointer; transition:border-color .18s,background .18s; }
-    .concierge-quick-replies button:hover { border-color:rgba(229,9,20,.65); background:#25262c; }
-    .concierge-quick-replies button:disabled { opacity:.5; cursor:wait; }
-    .concierge-input-form { display:flex; flex:0 0 auto; align-items:center; gap:8px; padding:10px 11px; border-top:1px solid rgba(255,255,255,.08); background:#090a0d; }
-    .concierge-input-form input { width:100%; min-width:0; min-height:40px; padding:9px 12px; border:1px solid rgba(255,255,255,.12); border-radius:20px; outline:none; background:#17181d; color:#fff; font:inherit; font-size:12px; }
-    .concierge-input-form input:focus { border-color:rgba(229,9,20,.7); box-shadow:0 0 0 3px rgba(229,9,20,.1); }
-    .concierge-input-form input::placeholder { color:#85858d; }
-    .concierge-send { display:grid; width:40px; height:40px; flex:0 0 40px; place-items:center; border:0; border-radius:50%; background:#e50914; color:#fff; cursor:pointer; transition:background .18s,transform .18s; }
-    .concierge-send:hover { transform:translateY(-1px); background:#f21a25; }
-    .concierge-send:disabled { opacity:.55; cursor:wait; transform:none; }
-    @media (max-width:480px) {
-        #cinemaChatWidget { right:16px; bottom:16px; }
-        #chatWindow { right:-4px; bottom:72px; width:calc(100vw - 24px); height:min(600px,calc(100dvh - 96px)); min-height:390px; }
-        .concierge-quick-replies { max-height:150px; }
-    }
-    @media (prefers-reduced-motion:reduce) {
-        #chatToggleBtn, .concierge-quick-replies button, .concierge-send { transition:none; }
-        .concierge-thinking-dots i { animation:none; }
-    }
-</style>
-
 <!-- Cinematic Theater Chat Widget -->
 <div id="cinemaChatWidget">
     <button id="chatToggleBtn" type="button" aria-label="Open Cinema AI" aria-expanded="false" aria-controls="chatWindow">
@@ -149,16 +99,17 @@
         </header>
 
         <div id="chatMessages" role="log" aria-live="polite" aria-relevant="additions text">
-            <div class="concierge-message bot" data-welcome>🎬 Namaste! I’m Cinema AI. I can answer from current movie listings and booking information.
-नमस्ते! म Cinema AI हुँ। हालका फिल्म सूची र बुकिङ जानकारीबाट जवाफ दिन्छु।</div>
+            <div class="concierge-message bot" data-welcome>Hello! Welcome to Cinema AI. How can I help you with your movie experience today?</div>
         </div>
 
         <div class="concierge-quick-replies" role="group" aria-label="Quick questions">
             <button type="button" data-question="Which movies are currently available?">🎬 Which movies are currently available?</button>
+            <button type="button" data-question="Which movies are popular?">⭐ Which movies are popular?</button>
             <button type="button" data-question="What are today's showtimes?">🕒 What are today's showtimes?</button>
-            <button type="button" data-question="How much does a ticket cost?">🎫 How much does a ticket cost?</button>
+            <button type="button" data-question="How do I book a ticket?">🎟️ How do I book a ticket?</button>
             <button type="button" data-question="How do I use the payment QR?">💳 How do I use the payment QR?</button>
-            <button type="button" data-question="How can I view my booking history?">🎟️ How can I view my booking history?</button>
+            <button type="button" data-question="Where can I find my tickets?">🎫 Where can I find my tickets?</button>
+            <button type="button" data-question="Does this movie have a trailer?">▶️ Does this movie have a trailer?</button>
         </div>
 
         <form class="concierge-input-form" id="conciergeForm">

@@ -23,7 +23,7 @@ if (!is_string($csrf_token) || strlen($csrf_token) !== 64) {
     $_SESSION['admin_csrf_token'] = $csrf_token;
 }
 
-$allowed_tabs = ['overviewTab', 'usersTab', 'moviesTab', 'bookingsTab', 'archiveTab', 'ticketsTab', 'reportsTab'];
+$allowed_tabs = ['overviewTab', 'usersTab', 'moviesTab', 'bookingsTab', 'archiveTab', 'ticketsTab', 'reviewsTab', 'reportsTab'];
 $active_tab = $_GET['tab'] ?? 'overviewTab';
 if (!in_array($active_tab, $allowed_tabs, true)) {
     $active_tab = 'overviewTab';
@@ -431,6 +431,26 @@ if (isset($_POST['delete_report'])) {
     }
 }
 
+/* ---------- Customer review moderation ---------- */
+if (isset($_POST['moderate_movie_review'])) {
+    $reviewId = filter_var($_POST['review_id'] ?? null, FILTER_VALIDATE_INT);
+    $reviewStatus = is_string($_POST['review_status'] ?? null) ? $_POST['review_status'] : '';
+    if ($reviewId === false || $reviewId < 1 || !in_array($reviewStatus, ['approved', 'rejected'], true)) {
+        redirectAdminWithFlash('reviewsTab', 'error', 'Choose a valid review and moderation action.');
+    }
+    try {
+        $approved = $reviewStatus === 'approved' ? 1 : 0;
+        $reviewStmt = $conn->prepare('UPDATE movie_ratings SET is_approved = ?, review_status = ?, updated_at = NOW() WHERE id = ?');
+        $reviewStmt->bind_param('isi', $approved, $reviewStatus, $reviewId);
+        $reviewStmt->execute();
+        $reviewStmt->close();
+        redirectAdminWithFlash('reviewsTab', 'success', $reviewStatus === 'approved' ? 'Review approved and published.' : 'Review rejected and hidden.');
+    } catch (Throwable $exception) {
+        error_log('Admin movie review moderation failed: ' . $exception->getMessage());
+        redirectAdminWithFlash('reviewsTab', 'error', 'Unable to update this review.');
+    }
+}
+
 /* ---------- Movies: add / edit / delete ---------- */
 if (isset($_POST['add_movie']) || isset($_POST['edit_movie'])) {
     $is_edit = isset($_POST['edit_movie']);
@@ -535,10 +555,11 @@ if (isset($_POST['update_payment_status'])) {
         try {
             $conn->begin_transaction();
             $transaction_started = true;
-            $booking_lock = $conn->prepare("SELECT id FROM bookings WHERE id = ? FOR UPDATE");
+            $booking_lock = $conn->prepare("SELECT id, user_id, movie_id, show_date, show_time FROM bookings WHERE id = ? FOR UPDATE");
             $booking_lock->bind_param('i', $booking_id);
             $booking_lock->execute();
-            if ($booking_lock->get_result()->num_rows !== 1) {
+            $lockedBooking = $booking_lock->get_result()->fetch_assoc();
+            if (!$lockedBooking) {
                 $conn->rollback();
                 $transaction_started = false;
                 redirectAdminWithFlash('bookingsTab', 'error', 'That booking no longer exists.');
@@ -557,6 +578,14 @@ if (isset($_POST['update_payment_status'])) {
             if ($remove_stmt->affected_rows !== 1) {
                 throw new RuntimeException('The cancelled booking was not removed from active bookings.');
             }
+            $movieTitleStmt = $conn->prepare('SELECT title FROM movies WHERE id = ?');
+            $movieTitleStmt->bind_param('i', $lockedBooking['movie_id']);
+            $movieTitleStmt->execute();
+            $movieTitle = (string)($movieTitleStmt->get_result()->fetch_assoc()['title'] ?? 'your movie');
+            $notification = 'Booking #' . $booking_id . ' for ' . $movieTitle . ' on '
+                . (string)($lockedBooking['show_date'] ?? '') . ' at ' . (string)($lockedBooking['show_time'] ?? '')
+                . ' was cancelled. Payment status: ' . $payment_status . '.';
+            theaterCreateUserNotification($conn, (int)$lockedBooking['user_id'], $notification, 'payment_status');
 
             $conn->commit();
             $transaction_started = false;
@@ -570,9 +599,27 @@ if (isset($_POST['update_payment_status'])) {
         redirectAdminWithFlash('archiveTab', 'success', 'Ticket cancelled, seats released and moved to the Archive Box.');
     }
 
+    $currentBookingStmt = $conn->prepare('SELECT user_id, movie_id, show_date, show_time, payment_status FROM bookings WHERE id = ? LIMIT 1');
+    $currentBookingStmt->bind_param('i', $booking_id);
+    $currentBookingStmt->execute();
+    $currentBooking = $currentBookingStmt->get_result()->fetch_assoc();
+    $currentBookingStmt->close();
+    if (!$currentBooking) {
+        redirectAdminWithFlash('bookingsTab', 'error', 'That booking no longer exists.');
+    }
     $stmt = $conn->prepare("UPDATE bookings SET status = 'Active', payment_status = ?, archived_at = NULL, cancelled_at = NULL WHERE id = ?");
     $stmt->bind_param("si", $payment_status, $booking_id);
     $stmt->execute();
+    if (strcasecmp((string)$currentBooking['payment_status'], $payment_status) !== 0) {
+        $movieTitleStmt = $conn->prepare('SELECT title FROM movies WHERE id = ?');
+        $movieTitleStmt->bind_param('i', $currentBooking['movie_id']);
+        $movieTitleStmt->execute();
+        $movieTitle = (string)($movieTitleStmt->get_result()->fetch_assoc()['title'] ?? 'your movie');
+        $notification = 'Payment status for booking #' . $booking_id . ' (' . $movieTitle . ') on '
+            . (string)($currentBooking['show_date'] ?? '') . ' at ' . (string)($currentBooking['show_time'] ?? '')
+            . ' changed to ' . $payment_status . '.';
+        theaterCreateUserNotification($conn, (int)$currentBooking['user_id'], $notification, 'payment_status');
+    }
     redirectAdminWithFlash('bookingsTab', 'success', 'Booking and payment statuses were updated.');
 }
 
@@ -607,6 +654,12 @@ if (isset($_POST['restore_booking'])) {
         }
         $movie_id = (int)$booking['movie_id'];
         $own_seats = array_filter(array_map('trim', explode(',', (string)$booking['seat_number'])));
+        $movie_lock = $conn->prepare('SELECT id FROM movies WHERE id = ? FOR UPDATE');
+        $movie_lock->bind_param('i', $movie_id);
+        $movie_lock->execute();
+        if ($movie_lock->get_result()->num_rows !== 1) {
+            throw new RuntimeException('The movie for the archived booking no longer exists.');
+        }
 
         $check = $conn->prepare("SELECT seat_number FROM bookings
             WHERE movie_id = ? AND id <> ? AND COALESCE(show_date, DATE(booking_date)) = ? AND COALESCE(show_time, '') = ?
@@ -639,6 +692,13 @@ if (isset($_POST['restore_booking'])) {
         $activate = $conn->prepare("UPDATE bookings SET status = 'Active', payment_status = 'Pending', archived_at = NULL, cancelled_at = NULL WHERE id = ?");
         $activate->bind_param('i', $booking_id);
         $activate->execute();
+        $movieTitleStmt = $conn->prepare('SELECT title FROM movies WHERE id = ?');
+        $movieTitleStmt->bind_param('i', $booking['movie_id']);
+        $movieTitleStmt->execute();
+        $movieTitle = (string)($movieTitleStmt->get_result()->fetch_assoc()['title'] ?? 'your movie');
+        $notification = 'Booking #' . $booking_id . ' for ' . $movieTitle . ' on '
+            . $show_date . ' at ' . $show_time . ' was restored. Payment status: Pending.';
+        theaterCreateUserNotification($conn, (int)$booking['user_id'], $notification, 'payment_status');
         $remove_archive = $conn->prepare("DELETE FROM booking_archive WHERE id = ?");
         $remove_archive->bind_param('i', $booking_id);
         $remove_archive->execute();
@@ -725,6 +785,16 @@ $deleted_customers_res = $conn->query("SELECT COUNT(*) AS cnt FROM admin_audit_l
 $deleted_customers = $deleted_customers_res ? (int)$deleted_customers_res->fetch_assoc()['cnt'] : 0;
 $total_movies_res = $conn->query("SELECT COUNT(*) as cnt FROM movies");
 $total_movies = $total_movies_res ? $total_movies_res->fetch_assoc()['cnt'] : 0;
+$pending_reviews_res = $conn->query("SELECT COUNT(*) AS cnt FROM movie_ratings WHERE review_status = 'pending'");
+$pending_reviews = $pending_reviews_res ? (int)$pending_reviews_res->fetch_assoc()['cnt'] : 0;
+$review_moderation_res = $conn->query("SELECT r.id, r.rating, r.review, r.review_status, r.updated_at, u.name AS customer_name, m.title AS movie_title
+    FROM movie_ratings r
+    JOIN users u ON u.id = r.user_id
+    JOIN movies m ON m.id = r.movie_id
+    WHERE r.review IS NOT NULL AND TRIM(r.review) <> '' AND r.review_status IN ('pending', 'rejected')
+    ORDER BY r.updated_at DESC, r.id DESC
+    LIMIT 100");
+$review_moderation_rows = $review_moderation_res ? $review_moderation_res->fetch_all(MYSQLI_ASSOC) : [];
 $active_movies_res = $conn->query("SELECT COUNT(*) AS cnt FROM movies WHERE LOWER(TRIM(COALESCE(status, ''))) IN ('now_showing', 'now showing', 'active')");
 $active_movies = $active_movies_res ? (int)$active_movies_res->fetch_assoc()['cnt'] : 0;
 $total_tickets_res = $conn->query("SELECT COALESCE(SUM($seat_count_sql), 0) AS cnt FROM bookings WHERE $active_booking_filter");
@@ -936,6 +1006,7 @@ $admin_page_titles = [
     'bookingsTab' => ['Booking Management', 'Review active bookings, payments, and pre-orders. Cancelled tickets move to the Archive Box.'],
     'archiveTab' => ['Archive Box', 'Cancelled and refunded tickets, grouped by movie. Their seats are open for booking again.'],
     'ticketsTab' => ['Ticket Management', 'Search ticket records and review ticket status and history.'],
+    'reviewsTab' => ['Customer Reviews', 'Moderate customer-submitted movie reviews before publication.'],
     'reportsTab' => ['Reports', 'Analyze ticket sales, customer activity, and support reports.'],
 ];
 $admin_page_title = $admin_page_titles[$active_tab][0];
@@ -1327,6 +1398,7 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
             <a class="admin-side-link <?= $active_tab === 'bookingsTab' ? 'active' : '' ?>" href="dashboard.php?tab=bookingsTab"><span><i class="fa-solid fa-calendar-check"></i> Booking Management</span><span class="admin-side-count"><?= (int)$total_bookings ?></span></a>
             <a class="admin-side-link <?= $active_tab === 'archiveTab' ? 'active' : '' ?>" href="dashboard.php?tab=archiveTab"><span><i class="fa-solid fa-box-archive"></i> Archive Box</span><span class="admin-side-count"><?= (int)$archived_count ?></span></a>
             <a class="admin-side-link <?= $active_tab === 'ticketsTab' ? 'active' : '' ?>" href="dashboard.php?tab=ticketsTab"><span><i class="fa-solid fa-ticket"></i> Ticket Management</span><span class="admin-side-count"><?= (int)$total_tickets ?></span></a>
+            <a class="admin-side-link <?= $active_tab === 'reviewsTab' ? 'active' : '' ?>" href="dashboard.php?tab=reviewsTab"><span><i class="fa-solid fa-star"></i> Customer Reviews</span><span class="admin-side-count"><?= (int)$pending_reviews ?></span></a>
             <a class="admin-side-link <?= $active_tab === 'reportsTab' ? 'active' : '' ?>" href="dashboard.php?tab=reportsTab"><span><i class="fa-solid fa-chart-column"></i> Reports</span><span class="admin-side-count"><?= (int)$total_reports ?></span></a>
         </nav>
         <div class="admin-sidebar-utility">
@@ -1967,6 +2039,29 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
                 </div>
             </div>
         </div>
+
+        <section id="reviewsTab" class="tab-pane pro-card" style="padding:24px;<?= $active_tab === 'reviewsTab' ? '' : ' display:none;' ?>">
+            <div class="dashboard-insight-heading"><div><span class="admin-section-eyebrow">CUSTOMER VOICE</span><h2>Review Moderation</h2><p>New ratings and reviews remain hidden until approved.</p></div><span class="admin-side-count"><?= (int)$pending_reviews ?> pending</span></div>
+            <?php if (!$review_moderation_rows): ?>
+                <p class="empty-activity">No reviews are waiting for moderation.</p>
+            <?php else: ?>
+                <div class="review-moderation-list">
+                <?php foreach ($review_moderation_rows as $review): ?>
+                    <article class="review-moderation-card">
+                        <div class="review-moderation-meta"><strong><?= $h($review['movie_title']) ?></strong><span><?= $h($review['customer_name']) ?> · <?= number_format((float)$review['rating'], 1) ?>/5 · <?= $h(ucfirst((string)$review['review_status'])) ?></span></div>
+                        <p><?= nl2br($h((string)$review['review'])) ?></p>
+                        <form method="post" class="review-moderation-actions">
+                            <input type="hidden" name="csrf_token" value="<?= $h($csrf_token) ?>">
+                            <input type="hidden" name="review_id" value="<?= (int)$review['id'] ?>">
+                            <button type="submit" name="moderate_movie_review" value="1" class="account-save-button" onclick="this.form.review_status.value='approved'"><i class="fa-solid fa-check"></i> Approve</button>
+                            <button type="submit" name="moderate_movie_review" value="1" class="account-cancel-button" onclick="this.form.review_status.value='rejected'"><i class="fa-solid fa-xmark"></i> Reject</button>
+                            <input type="hidden" name="review_status" value="">
+                        </form>
+                    </article>
+                <?php endforeach; ?>
+                </div>
+            <?php endif; ?>
+        </section>
 
         <!-- REPORTS (sales report + user reports, both inside reportsTab) -->
         <div id="reportsTab" class="tab-pane pro-card" style="padding:24px;<?= $active_tab === 'reportsTab' ? '' : ' display:none;' ?>">

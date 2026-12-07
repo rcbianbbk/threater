@@ -35,8 +35,24 @@ function conciergeMovieContext() {
         $connection = new mysqli($host, $user, $pass, $database, $port);
         $connection->set_charset('utf8mb4');
         $result = $connection->query(
-            'SELECT title, genre, description, rating, trailer_url, status, release_date, price, show_times
-             FROM movies ORDER BY id DESC'
+            "SELECT m.title, m.genre, m.description, m.trailer_url, m.status, m.release_date, m.price, m.show_times,
+                    r.average_rating AS rating, COALESCE(r.rating_count, 0) AS rating_count,
+                    COALESCE(b.booking_count, 0) AS booking_count
+             FROM movies m
+             LEFT JOIN (
+                 SELECT movie_id, AVG(rating) AS average_rating, COUNT(*) AS rating_count
+                 FROM movie_ratings
+                 WHERE is_approved = 1 AND review_status = 'approved'
+                 GROUP BY movie_id
+             ) r ON r.movie_id = m.id
+             LEFT JOIN (
+                 SELECT movie_id, COUNT(*) AS booking_count
+                 FROM bookings
+                 WHERE LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled')
+                   AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')
+                 GROUP BY movie_id
+             ) b ON b.movie_id = m.id
+             ORDER BY m.id DESC"
         );
         $today = (new DateTimeImmutable('today', new DateTimeZone('Asia/Kathmandu')))->format('Y-m-d');
         $movieGroups = [];
@@ -53,7 +69,9 @@ function conciergeMovieContext() {
             $candidateScore = ($trailerAvailable ? 4 : 0)
                 + (trim((string)($movie['description'] ?? '')) !== '' ? 1 : 0)
                 + (trim((string)($movie['release_date'] ?? '')) !== '' ? 1 : 0)
-                + (trim((string)($movie['status'] ?? '')) !== '' ? 1 : 0);
+                + (trim((string)($movie['status'] ?? '')) !== '' ? 1 : 0)
+                + ((int)($movie['booking_count'] ?? 0) > 0 ? 2 : 0)
+                + ((int)($movie['rating_count'] ?? 0) > 0 ? 2 : 0);
             if (isset($movieGroups[$titleKey]) && $movieGroups[$titleKey]['score'] >= $candidateScore) {
                 continue;
             }
@@ -109,11 +127,14 @@ function conciergeMovieContext() {
                 $description = substr($description, 0, 277) . '...';
             }
             $plot = $description !== '' ? '; description ' . $description : '; description unavailable';
-            $rating = is_numeric($movie['rating'] ?? null) ? '; catalog rating ' . number_format((float)$movie['rating'], 1) . '/5' : '';
+            $rating = (int)($movie['rating_count'] ?? 0) > 0
+                ? '; approved customer rating ' . number_format((float)$movie['rating'], 1) . '/5 from ' . (int)$movie['rating_count'] . ' reviews'
+                : '; no approved customer ratings';
+            $popularity = '; non-cancelled bookings ' . (int)($movie['booking_count'] ?? 0);
             $trailer = conciergeHasValidTrailer((string)($movie['trailer_url'] ?? ''))
                 ? '; YouTube trailer available'
                 : '; trailer unavailable';
-            $line = '- ' . $title . ' (' . $label . $release . $genre . $plot . $rating . $trailer . $schedule . $price . ')';
+            $line = '- ' . $title . ' (' . $label . $release . $genre . $plot . $rating . $popularity . $trailer . $schedule . $price . ')';
             $movieLines[] = $line;
         }
         $connection->close();
@@ -158,6 +179,20 @@ function conciergeFallback($question, $movieContext) {
         return "English: Sign in to your account and open My Bookings to view your tickets. I can’t disclose account or booking records through an unauthenticated chat.\nनेपाली: आफ्ना टिकट हेर्न खातामा लगइन गरी My Bookings खोल्नुहोस्। लगइन नभएको च्याटबाट खाता वा बुकिङ विवरण देखाउन मिल्दैन।";
     }
 
+    if (preg_match('/popular|trending|most booked|धेरै लोकप्रिय/u', $text)) {
+        $lines = array_values(array_filter(explode("\n", $movieContext), static function ($line) {
+            return preg_match('/non-cancelled bookings ([1-9][0-9]*)/', $line) === 1;
+        }));
+        usort($lines, static function ($first, $second) {
+            preg_match('/non-cancelled bookings ([0-9]+)/', $first, $firstMatch);
+            preg_match('/non-cancelled bookings ([0-9]+)/', $second, $secondMatch);
+            return (int)($secondMatch[1] ?? 0) <=> (int)($firstMatch[1] ?? 0);
+        });
+        return $lines
+            ? "English: These titles have the most non-cancelled bookings in the current database:\n" . implode("\n", array_slice($lines, 0, 5))
+            : "English: There are no non-cancelled bookings to rank movies yet. Popularity data is unavailable.\nनेपाली: फिल्मको लोकप्रियता क्रम निर्धारण गर्न हाल गैर-रद्द बुकिङ छैन।";
+    }
+
     if (preg_match('/showtime|show time|schedule|today|समय|आज/u', $text)) {
         return $movieContext !== ''
             ? "English: Current database-backed listings and showtimes:\n" . $movieContext . "\nनेपाली: हालको डाटाबेसमा भएका फिल्म र शो समय माथि छन्।"
@@ -171,6 +206,15 @@ function conciergeFallback($question, $movieContext) {
     }
 
     if (preg_match('/trailer|about|plot|description|कथा|ट्रेलर/u', $text)) {
+        foreach (array_filter(explode("\n", $movieContext)) as $line) {
+            $title = trim((string)preg_replace('/^\-\s*([^(]+)\s*\(.*/', '$1', $line));
+            if ($title !== '' && strpos($text, function_exists('mb_strtolower') ? mb_strtolower($title, 'UTF-8') : strtolower($title)) !== false) {
+                return "English: Verified information for " . $title . ":\n" . $line . "\nनेपाली: " . $title . " बारे वेबसाइटमा भएको पुष्टि गरिएको जानकारी माथि छ।";
+            }
+        }
+        if (preg_match('/trailer|ट्रेलर/u', $text)) {
+            return "English: Which movie’s trailer would you like to check? I can only confirm trailer links saved in the movie catalog.\nनेपाली: कुन फिल्मको ट्रेलर हेर्न चाहनुहुन्छ? फिल्म सूचीमा सुरक्षित गरिएको ट्रेलर मात्र पुष्टि गर्न सक्छु।";
+        }
         return $movieContext !== ''
             ? "English: I can only confirm movie details available in the website catalog. Current listing data:\n" . $movieContext . "\nनेपाली: वेबसाइट सूचीमा उपलब्ध जानकारी मात्र पुष्टि गर्न सक्छु।"
             : "English: Current movie details are unavailable. Please open a movie page for verified information.\nनेपाली: हालको फिल्म विवरण उपलब्ध छैन। पुष्टि भएको जानकारीका लागि फिल्म पृष्ठ खोल्नुहोस्।";
@@ -218,6 +262,7 @@ if (count($recentRequests) >= 12) {
 }
 $recentRequests[] = $now;
 $_SESSION['concierge_requests'] = $recentRequests;
+$authenticatedUserId = (int)($_SESSION['user_id'] ?? 0);
 session_write_close();
 
 $rawBody = file_get_contents('php://input', false, null, 0, 32769);
@@ -260,6 +305,52 @@ if ($latestQuestion === '') {
 
 $movieContext = conciergeMovieContext();
 $fallback = conciergeFallback($latestQuestion, $movieContext);
+if ($authenticatedUserId > 0
+    && preg_match('/booking history|my bookings|booking status|where.*tickets|मेरो टिकट|मेरो बुकिङ/u', function_exists('mb_strtolower') ? mb_strtolower($latestQuestion, 'UTF-8') : strtolower($latestQuestion))) {
+    $host = getenv('DB_HOST') ?: '127.0.0.1';
+    $user = getenv('DB_USER') ?: 'root';
+    $pass = getenv('DB_PASS') ?: '';
+    $database = getenv('DB_NAME') ?: 'theater_app';
+    $port = filter_var(getenv('DB_PORT') ?: '3306', FILTER_VALIDATE_INT, [
+        'options' => ['min_range' => 1, 'max_range' => 65535],
+    ]);
+    if ($port === false) {
+        error_log('Concierge customer bookings unavailable: DB_PORT is invalid.');
+        conciergeRespond(200, ['reply' => 'Your booking history is temporarily unavailable. Please open My Bookings while signed in.', 'source' => 'fallback']);
+    }
+    try {
+        mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+        $bookingConnection = new mysqli($host, $user, $pass, $database, $port);
+        $bookingConnection->set_charset('utf8mb4');
+        $bookingStmt = $bookingConnection->prepare(
+            "SELECT b.id, m.title, b.show_date, b.show_time, b.seat_number, b.status, b.payment_status
+             FROM bookings b
+             LEFT JOIN movies m ON m.id = b.movie_id
+             WHERE b.user_id = ?
+             ORDER BY b.id DESC
+             LIMIT 8"
+        );
+        $bookingStmt->bind_param('i', $authenticatedUserId);
+        $bookingStmt->execute();
+        $bookingRows = $bookingStmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $bookingStmt->close();
+        $bookingConnection->close();
+        if (!$bookingRows) {
+            conciergeRespond(200, ['reply' => 'You have no bookings on this account yet. / यस खातामा हाल कुनै बुकिङ छैन।', 'source' => 'database']);
+        }
+        $bookingLines = array_map(static function ($booking) {
+            return 'Booking #' . (int)$booking['id'] . ' — ' . (string)($booking['title'] ?: 'Movie unavailable')
+                . ' — ' . (string)$booking['show_date'] . ' at ' . (string)$booking['show_time']
+                . ' — seats ' . (string)$booking['seat_number']
+                . ' — booking status ' . (string)$booking['status']
+                . ' — payment status ' . (string)$booking['payment_status'];
+        }, $bookingRows);
+        conciergeRespond(200, ['reply' => "Your recent bookings on this signed-in account:\n" . implode("\n", $bookingLines), 'source' => 'database']);
+    } catch (Throwable $exception) {
+        error_log('Concierge customer bookings unavailable: ' . $exception->getMessage());
+        conciergeRespond(200, ['reply' => 'Your booking history is temporarily unavailable. Please open My Bookings while signed in.', 'source' => 'fallback']);
+    }
+}
 $apiKey = getenv('GEMINI_API_KEY');
 if (!is_string($apiKey) || trim($apiKey) === '' || !function_exists('curl_init')) {
     conciergeRespond(200, ['reply' => $fallback, 'source' => 'fallback']);

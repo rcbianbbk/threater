@@ -8,6 +8,7 @@ if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 theaterRequireActiveUser($conn);
+$booking_csrf = theaterSessionCsrfToken('booking_csrf');
 
 // User must be logged in to book seats
 if (!isset($_SESSION['user_id'])) {
@@ -17,8 +18,8 @@ if (!isset($_SESSION['user_id'])) {
 $user_id = intval($_SESSION['user_id']);
 $movie_id = intval($_GET['movie_id'] ?? 0);
 $movie_stmt = $conn->prepare("SELECT m.*,
-    COALESCE((SELECT AVG(r.rating) FROM movie_ratings r WHERE r.movie_id = m.id), m.rating, 4.5) AS display_rating,
-    (SELECT COUNT(*) FROM movie_ratings r WHERE r.movie_id = m.id) AS rating_count
+    (SELECT AVG(r.rating) FROM movie_ratings r WHERE r.movie_id = m.id AND r.is_approved = 1 AND r.review_status = 'approved') AS display_rating,
+    (SELECT COUNT(*) FROM movie_ratings r WHERE r.movie_id = m.id AND r.is_approved = 1 AND r.review_status = 'approved') AS rating_count
     FROM movies m WHERE m.id = ?");
 $movie_stmt->bind_param("i", $movie_id);
 $movie_stmt->execute();
@@ -54,7 +55,7 @@ $valid_requested_show_date = $show_date_input !== ''
     && $show_date_input >= $minimum_show_date;
 $invalid_requested_show_date = $show_date_input !== '' && !$valid_requested_show_date;
 $selected_show_date = $valid_requested_show_date ? $show_date_input : $default_show_date;
-$all_showtimes = array_values(array_filter(array_map('trim', explode(',', $movie['show_times'] ?: '10:30 AM, 02:00 PM, 05:30 PM, 08:45 PM'))));
+$all_showtimes = array_values(array_filter(array_map('trim', explode(',', (string)($movie['show_times'] ?? '')))));
 $available_times = $all_showtimes;
 $valid_today_showtime_found = false;
 $all_today_showtimes_passed = true;
@@ -132,17 +133,18 @@ if ($history_stmt) {
 }
 
 $submitted_showtime = is_string($_POST['show_time'] ?? null) ? trim($_POST['show_time']) : '';
-$invalid_submitted_showtime = isset($_POST['confirm_booking']) && !in_array($submitted_showtime, $available_times, true);
+$invalid_submitted_showtime = isset($_POST['confirm_booking'])
+    && ($submitted_showtime === '' || !in_array($submitted_showtime, $available_times, true));
 $invalid_submitted_show_date = isset($_POST['confirm_booking'])
     && ($show_date_input === '' || !$valid_requested_show_date);
 $selected_showtime_input = $_POST['show_time'] ?? $_GET['show_time'] ?? '';
 $selected_showtime = is_string($selected_showtime_input) ? $selected_showtime_input : '';
 if ($selected_showtime === '') {
-    $selected_showtime = $available_times[0] ?? '05:30 PM';
+    $selected_showtime = $available_times[0] ?? '';
 }
 
 if (!in_array($selected_showtime, $available_times, true)) {
-    $selected_showtime = $available_times[0] ?? '05:30 PM';
+    $selected_showtime = $available_times[0] ?? '';
 }
 
 // Booked Seats for this movie & showtime (Hall occupancy check)
@@ -170,13 +172,19 @@ $err = $invalid_requested_show_date
     : ($invalid_submitted_show_date
         ? 'Choose a valid screening date before booking.'
         : ($invalid_submitted_showtime ? "That showtime has already passed. Please select a remaining screening." : ""));
+$invalid_booking_csrf = isset($_POST['confirm_booking'])
+    && !theaterVerifySessionCsrfToken('booking_csrf', $_POST['csrf_token'] ?? null);
+if ($invalid_booking_csrf) {
+    http_response_code(403);
+    $err = 'Your booking session expired. Reload the page and try again.';
+}
 $confirmed_booking_id = null;
 
 // VIP Extra Charge per seat
 $vip_extra_fee = 150.00;
 
 // Handle Booking Form Submission
-if (isset($_POST['confirm_booking']) && !$invalid_submitted_showtime && !$invalid_submitted_show_date) {
+if (isset($_POST['confirm_booking']) && !$invalid_submitted_showtime && !$invalid_submitted_show_date && !$invalid_booking_csrf) {
     $selected_seats_raw = is_string($_POST['selected_seats'] ?? null) ? trim($_POST['selected_seats']) : '';
     $selected_showtime = $submitted_showtime;
     $payment_method = trim($_POST['payment_method'] ?? 'eSewa');
@@ -243,61 +251,57 @@ if (isset($_POST['confirm_booking']) && !$invalid_submitted_showtime && !$invali
     if ($total_seats_count === 0) {
         $err = "Please select at least one seat before proceeding!";
     } elseif ($err === "") {
-        // Re-verify booked seats securely in hall
-        $fresh_booked_seats = [];
-        $stmt_check = $conn->prepare("SELECT seat_number FROM bookings WHERE movie_id = ? AND COALESCE(show_date, DATE(booking_date)) = ? AND show_time = ? AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled') AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')");
-        $stmt_check->bind_param("iss", $movie_id, $selected_show_date, $selected_showtime);
-        $stmt_check->execute();
-        $check_res = $stmt_check->get_result();
-        if ($check_res) {
-            while ($row = $check_res->fetch_assoc()) {
-                foreach (explode(',', $row['seat_number']) as $s) {
-                    $c = trim($s);
-                    if (!empty($c)) $fresh_booked_seats[] = $c;
-                }
+        $bookingTransactionStarted = false;
+        try {
+            $conn->begin_transaction();
+            $bookingTransactionStarted = true;
+            $availability = theaterLockScreeningSeats($conn, $movie_id, $selected_show_date, $selected_showtime, $seat_array);
+            if (!$availability['exists']) {
+                throw new RuntimeException('The selected movie is no longer available.');
             }
-        }
-
-        $conflict = false;
-        foreach ($seat_array as $st) {
-            if (in_array($st, $fresh_booked_seats)) {
-                $conflict = true;
-                break;
+            if ($availability['conflicts']) {
+                throw new DomainException('One or more selected seats have just been booked. Please choose other seats.');
             }
-        }
-
-        if ($conflict) {
-            $err = "One or more selected seats have just been booked. Please choose other seats.";
-        } else {
             $joined_seats = implode(', ', $seat_array);
             $ticket_code = 'CW-' . strtoupper(substr(md5(uniqid(rand(), true)), 0, 8));
             $pay_status = ($total_amount <= 0) ? 'Verified' : 'Pending';
 
             $stmt = $conn->prepare("INSERT INTO bookings (user_id, movie_id, seat_number, show_time, show_date, total_amount, payment_method, payment_status, transaction_id, ticket_code) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
             $stmt->bind_param("iisssdssss", $user_id, $movie_id, $joined_seats, $selected_showtime, $selected_show_date, $total_amount, $payment_method, $pay_status, $screenshot_path, $ticket_code);
+            $stmt->execute();
+            $confirmed_booking_id = $conn->insert_id;
+            $notification = 'Booking #' . $confirmed_booking_id . ' for ' . (string)$selected_show_date . ' at ' . $selected_showtime . ' was received. Payment status: ' . $pay_status . '.';
+            theaterCreateUserNotification($conn, $user_id, $notification, 'booking_confirmation');
+            $conn->commit();
+            $bookingTransactionStarted = false;
 
-            if ($stmt->execute()) {
-                $confirmed_booking_id = $conn->insert_id;
-                
-                if ($total_amount <= 0) {
-                    $msg = $is_upcoming
-                        ? "🎉 <strong>Your pre-order is confirmed!</strong><br> Your pre-order is completely free."
-                        : "🎉 <strong>Congratulations, and thank you!</strong><br> Your booking is completely free.";
-                    if ($is_100_milestone) {
-                        $msg .= "<br><span style='color: #fbbf24; font-weight: bold;'><i class='fa-solid fa-gift'></i> Special reward: You have earned a 10-day free membership and an Rs. 500 food voucher for reaching 100 booked seats!</span>";
-                    }
-                } else {
-                    $msg = $is_upcoming
-                        ? "Pre-order placed successfully! Ticket Code: <strong>$ticket_code</strong>"
-                        : "Ticket booked successfully! Ticket Code: <strong>$ticket_code</strong>";
-                }
-
-                foreach ($seat_array as $st) {
-                    $booked_seats[] = $st;
+            if ($total_amount <= 0) {
+                $msg = $is_upcoming
+                    ? "🎉 <strong>Your pre-order is confirmed!</strong><br> Your pre-order is completely free."
+                    : "🎉 <strong>Congratulations, and thank you!</strong><br> Your booking is completely free.";
+                if ($is_100_milestone) {
+                    $msg .= "<br><span style='color: #fbbf24; font-weight: bold;'><i class='fa-solid fa-gift'></i> Special reward: You have earned a 10-day free membership and an Rs. 500 food voucher for reaching 100 booked seats!</span>";
                 }
             } else {
-                $err = "Booking failed due to database error: " . htmlspecialchars($conn->error);
+                $msg = $is_upcoming
+                    ? "Pre-order placed successfully! Ticket Code: <strong>$ticket_code</strong>"
+                    : "Ticket booked successfully! Ticket Code: <strong>$ticket_code</strong>";
             }
+
+            foreach ($seat_array as $st) {
+                $booked_seats[] = $st;
+            }
+        } catch (DomainException $exception) {
+            if ($bookingTransactionStarted) {
+                $conn->rollback();
+            }
+            $err = $exception->getMessage();
+        } catch (Throwable $exception) {
+            if ($bookingTransactionStarted) {
+                $conn->rollback();
+            }
+            error_log('Seat booking transaction failed: ' . $exception->getMessage());
+            $err = 'Booking failed due to a database error. Please try again.';
         }
     }
 }
@@ -600,8 +604,12 @@ body::before {
                             <?= htmlspecialchars($movie['genre']) ?> • <?= $movie['duration'] ?> Mins
                         </p>
                         <div class="rating-summary">
-                            <span class="movie-rating-stars"><?= theaterRatingStarsHtml(max(0, min(5, (float)$movie['display_rating']))) ?></span>
-                            <strong><?= number_format(max(0, min(5, (float)$movie['display_rating'])), 1) ?>/5</strong>
+                            <?php if ($movie['display_rating'] !== null): ?>
+                                <span class="movie-rating-stars"><?= theaterRatingStarsHtml(max(0, min(5, (float)$movie['display_rating']))) ?></span>
+                                <strong><?= number_format(max(0, min(5, (float)$movie['display_rating'])), 1) ?>/5</strong>
+                            <?php else: ?>
+                                <strong>Not rated yet</strong>
+                            <?php endif; ?>
                             <span><?= (int)$movie['rating_count'] ?> ratings</span>
                             <a class="movie-review-link" href="rate_movie.php?movie_id=<?= (int)$movie_id ?>">Rate</a>
                         </div>
@@ -628,10 +636,13 @@ body::before {
                                 <i class="fa-solid fa-sun" style="font-size: 11px; margin-right: 4px;"></i> <?= htmlspecialchars($time) ?>
                             </a>
                         <?php endforeach; ?>
+                        <?php if (!$available_times): ?>
+                            <p class="movie-details-empty">No showtimes are currently listed for this date. Please check back later.</p>
+                        <?php endif; ?>
                     </div>
                 </div>
 
-                <div class="hall-container">
+                <div class="hall-container" id="hallContainer" data-movie-id="<?= (int)$movie_id ?>" data-show-date="<?= htmlspecialchars($selected_show_date, ENT_QUOTES, 'UTF-8') ?>" data-show-time="<?= htmlspecialchars($selected_showtime, ENT_QUOTES, 'UTF-8') ?>">
                     <h4 style="font-size: 15px; margin-bottom: 18px; color: #fff; text-align: left;">
                         <i class="fa-solid fa-couch" style="color: var(--accent); margin-right: 6px;"></i> 2. Choose Your Seats (Rows A - H)
                     </h4>
@@ -664,7 +675,7 @@ body::before {
                                         if ($is_booked) $seat_class .= ' seat-booked';
                                         if ($rc['is_vip']) $seat_class .= ' seat-vip';
                                     ?>
-                                        <div class="<?= $seat_class ?>" data-seat="<?= $seat_code ?>" <?= $is_booked ? 'title="Already Booked"' : 'onclick="toggleSeat(this)"' ?>>
+                                        <div class="<?= $seat_class ?>" data-seat="<?= $seat_code ?>" role="button" tabindex="<?= $is_booked ? '-1' : '0' ?>" aria-pressed="false" aria-disabled="<?= $is_booked ? 'true' : 'false' ?>" <?= $is_booked ? 'title="Already Booked"' : 'onclick="toggleSeat(this)"' ?>>
                                             <?= $seat_code ?>
                                         </div>
                                     <?php endfor; ?>
@@ -733,6 +744,7 @@ body::before {
                     </div>
 
                     <form method="POST" id="bookingForm" enctype="multipart/form-data" onsubmit="return validateBooking();">
+                        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($booking_csrf, ENT_QUOTES, 'UTF-8') ?>">
                         <input type="hidden" name="selected_seats" id="selected_seats_input">
                         <input type="hidden" name="show_time" value="<?= htmlspecialchars($selected_showtime) ?>">
                         <input type="hidden" name="show_date" value="<?= htmlspecialchars($selected_show_date, ENT_QUOTES, 'UTF-8') ?>">
@@ -822,6 +834,63 @@ const prevBookedCount = <?= intval($prev_booked_seats_count) ?>;
 const isPreOrder = <?= $is_upcoming ? 'true' : 'false' ?>;
 let selectedSeats = [];
 
+document.querySelectorAll('.seat-item:not(.seat-booked)').forEach((seat) => {
+    seat.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            toggleSeat(seat);
+        }
+    });
+});
+
+async function refreshSeatAvailability() {
+    const hall = document.getElementById('hallContainer');
+    if (!hall || document.visibilityState !== 'visible') return;
+    const params = new URLSearchParams({
+        movie_id: hall.dataset.movieId,
+        date: hall.dataset.showDate,
+        show_time: hall.dataset.showTime
+    });
+    try {
+        const response = await fetch('seat_availability.php?' + params.toString(), {
+            headers: { 'Accept': 'application/json' },
+            cache: 'no-store',
+            credentials: 'same-origin'
+        });
+        const data = await response.json();
+        if (!response.ok || !Array.isArray(data.booked)) throw new Error('Seat availability could not be refreshed.');
+        const booked = new Set(data.booked);
+        let selectionChanged = false;
+        document.querySelectorAll('.seat-item').forEach((seat) => {
+            const code = seat.dataset.seat;
+            const isBooked = booked.has(code);
+            seat.classList.toggle('seat-booked', isBooked);
+            if (isBooked) {
+                seat.classList.remove('seat-selected');
+                seat.setAttribute('aria-pressed', 'false');
+                seat.setAttribute('aria-disabled', 'true');
+                seat.setAttribute('tabindex', '-1');
+                seat.removeAttribute('onclick');
+                seat.title = 'Already Booked';
+                if (selectedSeats.includes(code)) {
+                    selectedSeats = selectedSeats.filter((selected) => selected !== code);
+                    selectionChanged = true;
+                }
+            } else {
+                seat.setAttribute('aria-disabled', 'false');
+                seat.setAttribute('tabindex', '0');
+                seat.removeAttribute('title');
+                if (!seat.hasAttribute('onclick')) seat.setAttribute('onclick', 'toggleSeat(this)');
+            }
+        });
+        if (selectionChanged) updateSummary();
+    } catch (error) {
+        console.error('Live seat availability refresh failed:', error);
+    }
+}
+window.setInterval(refreshSeatAvailability, 15000);
+document.addEventListener('visibilitychange', refreshSeatAvailability);
+
 function switchPaymentGateway(gateway) {
     const qrImg = document.getElementById('qrCodeImg');
     const instruction = document.getElementById('qrInstruction');
@@ -845,14 +914,17 @@ function switchPaymentGateway(gateway) {
 }
 
 function toggleSeat(elem) {
+    if (elem.classList.contains('seat-booked')) return;
     const seatCode = elem.getAttribute('data-seat');
     
     if (selectedSeats.includes(seatCode)) {
         selectedSeats = selectedSeats.filter(s => s !== seatCode);
         elem.classList.remove('seat-selected');
+        elem.setAttribute('aria-pressed', 'false');
     } else {
         selectedSeats.push(seatCode);
         elem.classList.add('seat-selected');
+        elem.setAttribute('aria-pressed', 'true');
     }
 
     updateSummary();
