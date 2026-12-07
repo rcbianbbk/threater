@@ -14,7 +14,8 @@ function theaterCreateCustomerAccount($conn, $input, $files) {
     $province = trim((string)($input['province'] ?? ''));
     $country = trim((string)($input['country'] ?? 'Nepal')) ?: 'Nepal';
     $gender = trim((string)($input['gender'] ?? ''));
-    $birthDate = trim((string)($input['date_of_birth'] ?? ''));
+    $birthDateInput = $input['date_of_birth'] ?? '';
+    $birthDate = is_string($birthDateInput) ? trim($birthDateInput) : '';
 
     if ($name === '' || strlen($name) > 100
         || !preg_match('/^[A-Za-z0-9._-]{3,50}$/', $username)

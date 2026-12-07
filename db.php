@@ -98,6 +98,71 @@ function theaterShowtimeHasPassed($showtime, $now = null) {
     return $screening_time < $now;
 }
 
+function theaterFormatShowtime($showtime) {
+    $timezone = new DateTimeZone('Asia/Kathmandu');
+    $showtime = trim((string)$showtime);
+
+    foreach (['!g:i A', '!H:i'] as $format) {
+        $parsed = DateTimeImmutable::createFromFormat($format, strtoupper($showtime), $timezone);
+        $errors = DateTimeImmutable::getLastErrors();
+        if ($parsed !== false && ($errors === false || ($errors['warning_count'] === 0 && $errors['error_count'] === 0))) {
+            return $parsed->format('g:i A');
+        }
+    }
+
+    return $showtime;
+}
+
+function theaterDailyScreeningDates($startDate, $days = 7) {
+    $timezone = new DateTimeZone('Asia/Kathmandu');
+    $startDate = (string)$startDate;
+    $date = DateTimeImmutable::createFromFormat('!Y-m-d', $startDate, $timezone);
+    $errors = DateTimeImmutable::getLastErrors();
+    if ($date === false
+        || $date->format('Y-m-d') !== $startDate
+        || ($errors !== false && ($errors['warning_count'] > 0 || $errors['error_count'] > 0))) {
+        throw new InvalidArgumentException('A valid screening start date is required.');
+    }
+
+    $dates = [];
+    for ($offset = 0; $offset < max(1, (int)$days); $offset++) {
+        $dates[] = $date->modify('+' . $offset . ' days');
+    }
+    return $dates;
+}
+
+function theaterGetScreeningSeatCounts($conn, $movieId, $showDate) {
+    $stmt = $conn->prepare("SELECT show_time, seat_number FROM bookings
+        WHERE movie_id = ? AND COALESCE(show_date, DATE(booking_date)) = ?
+          AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled')
+          AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')");
+    if (!$stmt) {
+        throw new RuntimeException('Unable to check screening seat availability.');
+    }
+    $movieId = (int)$movieId;
+    $showDate = (string)$showDate;
+    $stmt->bind_param('is', $movieId, $showDate);
+    $stmt->execute();
+    $result = $stmt->get_result();
+    $seatsByTime = [];
+    while ($booking = $result->fetch_assoc()) {
+        $timeKey = strtolower(trim((string)$booking['show_time']));
+        foreach (explode(',', (string)$booking['seat_number']) as $seat) {
+            $seat = trim($seat);
+            if ($timeKey !== '' && $seat !== '') {
+                $seatsByTime[$timeKey][$seat] = true;
+            }
+        }
+    }
+    $stmt->close();
+
+    $counts = [];
+    foreach ($seatsByTime as $time => $seats) {
+        $counts[$time] = count($seats);
+    }
+    return $counts;
+}
+
 function theaterMovieIsUpcoming($movie, $today) {
     $release_date = trim((string)($movie['release_date'] ?? ''));
     if ($release_date !== '') {

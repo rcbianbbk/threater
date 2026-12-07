@@ -50,11 +50,12 @@ include 'includes/header.php';
                         <th>Customer</th>
                         <th>Movie Title</th>
                         <th>Seats</th>
+                        <th>Screening</th>
                         <th>Showtime</th>
                         <th>Total Paid</th>
                         <th>Txn Reference</th>
                         <th>Status</th>
-                        <th>Date</th>
+                        <th>Booked</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -77,7 +78,8 @@ include 'includes/header.php';
                                 </td>
                                 <td><?= htmlspecialchars($row['movie_title']) ?></td>
                                 <td><strong style="color: var(--accent);"><?= htmlspecialchars($row['seat_number']) ?></strong></td>
-                                <td><?= htmlspecialchars($row['show_time'] ?? '05:30 PM') ?></td>
+                                <td><?= htmlspecialchars(DateTimeImmutable::createFromFormat('!Y-m-d', (string)($row['show_date'] ?: substr((string)$row['booking_date'], 0, 10)), new DateTimeZone('Asia/Kathmandu'))->format('M d, Y'), ENT_QUOTES, 'UTF-8') ?></td>
+                                <td><?= htmlspecialchars(theaterFormatShowtime($row['show_time'] ?? ''), ENT_QUOTES, 'UTF-8') ?></td>
                                 <td><strong>Rs. <?= number_format($row['total_amount'] ?? $row['movie_price'], 2) ?></strong></td>
                                 <td>
                                     <span style="font-family: monospace; background: #090d16; padding: 4px 8px; border-radius: 4px; border: 1px solid var(--border-color); color: #38bdf8; font-size: 12px;">
@@ -94,7 +96,7 @@ include 'includes/header.php';
                         <?php endwhile; ?>
                     <?php else: ?>
                         <tr>
-                            <td colspan="10" style="text-align: center; padding: 40px; color: var(--text-muted);">
+                            <td colspan="11" style="text-align: center; padding: 40px; color: var(--text-muted);">
                                 No customer booking records found.
                             </td>
                         </tr>

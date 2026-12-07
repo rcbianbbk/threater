@@ -88,12 +88,16 @@ include 'includes/header.php';
                             
                             <div style="background: #090d16; padding: 10px 12px; border-radius: 6px; font-size: 13px; margin-bottom: 10px;">
                                 <div style="display:flex; justify-content:space-between; margin-bottom: 4px;">
+                                    <span style="color: var(--text-dim);">Screening date:</span>
+                                    <strong style="color: #fff;"><?= htmlspecialchars(DateTimeImmutable::createFromFormat('!Y-m-d', (string)($b['show_date'] ?: substr((string)$b['booking_date'], 0, 10)), new DateTimeZone('Asia/Kathmandu'))->format('M d, Y'), ENT_QUOTES, 'UTF-8') ?></strong>
+                                </div>
+                                <div style="display:flex; justify-content:space-between; margin-bottom: 4px;">
                                     <span style="color: var(--text-dim);">Seats:</span>
                                     <strong style="color: var(--accent);"><?= htmlspecialchars($b['seat_number']) ?></strong>
                                 </div>
                                 <div style="display:flex; justify-content:space-between;">
                                     <span style="color: var(--text-dim);">Showtime:</span>
-                                    <strong style="color: #fff;"><?= htmlspecialchars($b['show_time'] ?? '05:30 PM') ?></strong>
+                                    <strong style="color: #fff;"><?= htmlspecialchars(theaterFormatShowtime($b['show_time'] ?? ''), ENT_QUOTES, 'UTF-8') ?></strong>
                                 </div>
                             </div>
                         </div>
@@ -134,7 +138,7 @@ include 'includes/header.php';
             <div class="table-responsive" style="margin-top:14px;">
                 <table class="custom-table cancelled-history-table">
                     <thead>
-                        <tr><th>Ticket</th><th>Movie</th><th>Seats</th><th>Payment</th><th>Amount</th><th>Date</th></tr>
+                        <tr><th>Ticket</th><th>Movie</th><th>Seats</th><th>Screening</th><th>Payment</th><th>Amount</th></tr>
                     </thead>
                     <tbody>
                         <?php while ($cancelled = $cancelled_bookings_res->fetch_assoc()):
@@ -147,9 +151,9 @@ include 'includes/header.php';
                                 <td><?= htmlspecialchars($cancelled_ticket_code, ENT_QUOTES, 'UTF-8') ?></td>
                                 <td><?= htmlspecialchars($cancelled['movie_title'], ENT_QUOTES, 'UTF-8') ?></td>
                                 <td><?= htmlspecialchars($cancelled['seat_number'], ENT_QUOTES, 'UTF-8') ?></td>
+                                <td><?= htmlspecialchars(DateTimeImmutable::createFromFormat('!Y-m-d', (string)($cancelled['show_date'] ?: substr((string)$cancelled['booking_date'], 0, 10)), new DateTimeZone('Asia/Kathmandu'))->format('M d, Y'), ENT_QUOTES, 'UTF-8') ?><br><small><?= htmlspecialchars(theaterFormatShowtime($cancelled['show_time'] ?? ''), ENT_QUOTES, 'UTF-8') ?></small></td>
                                 <td><span class="booking-status-badge cancelled"><?= htmlspecialchars($refund_status, ENT_QUOTES, 'UTF-8') ?></span></td>
                                 <td>Rs. <?= number_format((float)($cancelled['total_amount'] ?? 0), 2) ?></td>
-                                <td><?= htmlspecialchars(date('M d, Y', strtotime($cancelled['booking_date'] ?? 'now')), ENT_QUOTES, 'UTF-8') ?></td>
                             </tr>
                         <?php endwhile; ?>
                     </tbody>

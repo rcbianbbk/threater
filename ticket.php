@@ -46,6 +46,12 @@ $ticket_payment_label = in_array($ticket_payment_status, ['refund', 'refunded'],
     ? 'Refunded'
     : ucfirst($ticket_payment_status);
 $ticket_code = $booking['ticket_code'] ?: ('CW-' . str_pad($booking['id'], 6, '0', STR_PAD_LEFT));
+$ticketShowDate = trim((string)($booking['show_date'] ?? ''));
+if ($ticketShowDate === '' || !theaterIsValidReleaseDate($ticketShowDate)) {
+    $ticketShowDate = substr((string)($booking['booking_date'] ?? ''), 0, 10);
+}
+$ticketShowDateObject = DateTimeImmutable::createFromFormat('!Y-m-d', $ticketShowDate, new DateTimeZone('Asia/Kathmandu'));
+$ticketShowDateLabel = $ticketShowDateObject ? $ticketShowDateObject->format('M d, Y') : 'Not recorded';
 $qr_data = "CINEMA_WORLD_TICKET|" . $ticket_code . "|MOVIE:" . $booking['movie_title'] . "|SEATS:" . $booking['seat_number'] . "|USER:" . $booking['user_name'];
 $ticketMovie = theaterEnrichMovieAssets($conn, [
     'id' => (int)$booking['movie_id'],
@@ -251,8 +257,12 @@ $poster = theaterMoviePosterUrl($ticketMovie);
             <!-- Ticket Information Details Grid -->
             <div class="ticket-details-grid">
                 <div class="detail-cell">
+                    <small>Screening Date</small>
+                    <strong><?= htmlspecialchars($ticketShowDateLabel, ENT_QUOTES, 'UTF-8') ?></strong>
+                </div>
+                <div class="detail-cell">
                     <small>Showtime</small>
-                    <strong style="color: var(--accent);"><?= htmlspecialchars($booking['show_time'] ?? '05:30 PM') ?></strong>
+                    <strong style="color: var(--accent);"><?= htmlspecialchars(theaterFormatShowtime($booking['show_time'] ?? ''), ENT_QUOTES, 'UTF-8') ?></strong>
                 </div>
                 <div class="detail-cell">
                     <small>Selected Seats</small>

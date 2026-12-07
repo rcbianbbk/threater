@@ -75,6 +75,8 @@ if ($selected_show_date === $today && !$is_archived) {
         }
     }
 }
+$screeningDates = theaterDailyScreeningDates($selected_show_date);
+$screeningSeatCounts = theaterGetScreeningSeatCounts($conn, $movie_id, $selected_show_date);
 $today_screenings_expired = $selected_show_date === $today
     && !$is_archived
     && $valid_today_showtime_found
@@ -134,7 +136,9 @@ if ($history_stmt) {
 
 $submitted_showtime = is_string($_POST['show_time'] ?? null) ? trim($_POST['show_time']) : '';
 $invalid_submitted_showtime = isset($_POST['confirm_booking'])
-    && ($submitted_showtime === '' || !in_array($submitted_showtime, $available_times, true));
+    && ($submitted_showtime === ''
+        || !in_array($submitted_showtime, $available_times, true)
+        || ($screeningSeatCounts[strtolower($submitted_showtime)] ?? 0) >= 96);
 $invalid_submitted_show_date = isset($_POST['confirm_booking'])
     && ($show_date_input === '' || !$valid_requested_show_date);
 $selected_showtime_input = $_POST['show_time'] ?? $_GET['show_time'] ?? '';
@@ -171,7 +175,7 @@ $err = $invalid_requested_show_date
     ? 'Choose a valid screening date that is available for this movie.'
     : ($invalid_submitted_show_date
         ? 'Choose a valid screening date before booking.'
-        : ($invalid_submitted_showtime ? "That showtime has already passed. Please select a remaining screening." : ""));
+        : ($invalid_submitted_showtime ? "That showtime has passed or sold out. Please select a remaining screening." : ""));
 $invalid_booking_csrf = isset($_POST['confirm_booking'])
     && !theaterVerifySessionCsrfToken('booking_csrf', $_POST['csrf_token'] ?? null);
 if ($invalid_booking_csrf) {
@@ -270,7 +274,7 @@ if (isset($_POST['confirm_booking']) && !$invalid_submitted_showtime && !$invali
             $stmt->bind_param("iisssdssss", $user_id, $movie_id, $joined_seats, $selected_showtime, $selected_show_date, $total_amount, $payment_method, $pay_status, $screenshot_path, $ticket_code);
             $stmt->execute();
             $confirmed_booking_id = $conn->insert_id;
-            $notification = 'Booking #' . $confirmed_booking_id . ' for ' . (string)$selected_show_date . ' at ' . $selected_showtime . ' was received. Payment status: ' . $pay_status . '.';
+            $notification = 'Booking #' . $confirmed_booking_id . ' for ' . (string)$selected_show_date . ' at ' . theaterFormatShowtime($selected_showtime) . ' was received. Payment status: ' . $pay_status . '.';
             theaterCreateUserNotification($conn, $user_id, $notification, 'booking_confirmation');
             $conn->commit();
             $bookingTransactionStarted = false;
@@ -514,7 +518,7 @@ body::before {
 }
 </style>
 
-<main class="container" style="margin-top: 15px; margin-bottom: 60px;">
+<main id="booking" class="container" style="margin-top: 15px; margin-bottom: 60px;">
 
     <?php if($confirmed_booking_id): ?>
         <div class="glass-card" style="max-width: 600px; margin: 20px auto; padding: 35px; text-align: center; border-color: rgba(16, 185, 129, 0.4); box-shadow: 0 0 35px rgba(16, 185, 129, 0.25);">
@@ -538,8 +542,12 @@ body::before {
                     </div>
                 <?php endif; ?>
                 <div style="display: flex; justify-content: space-between; margin-bottom: 10px;">
+                    <span style="color: var(--text-dim);">Screening Date:</span>
+                    <strong style="color: #fff;"><?= htmlspecialchars(DateTimeImmutable::createFromFormat('!Y-m-d', $selected_show_date, $theater_timezone)->format('M d, Y'), ENT_QUOTES, 'UTF-8') ?></strong>
+                </div>
+                <div style="display: flex; justify-content: space-between; margin-bottom: 10px;">
                     <span style="color: var(--text-dim);">Showtime:</span>
-                    <strong style="color: var(--accent);"><?= htmlspecialchars($selected_showtime) ?></strong>
+                    <strong style="color: var(--accent);"><?= htmlspecialchars(theaterFormatShowtime($selected_showtime), ENT_QUOTES, 'UTF-8') ?></strong>
                 </div>
                 <div style="display: flex; justify-content: space-between; margin-bottom: 10px;">
                     <span style="color: var(--text-dim);">Selected Seats:</span>
@@ -591,6 +599,30 @@ body::before {
             </div>
         </div>
 
+        <section class="booking-screening-picker glass-card" aria-labelledby="bookingScreeningTitle">
+            <div>
+                <h2 id="bookingScreeningTitle"><i class="fa-regular fa-calendar"></i> Select screening date</h2>
+                <p>Choose a date to view the movie's configured daily showtimes.</p>
+            </div>
+            <div class="screening-date-options" role="group" aria-label="Upcoming screening dates">
+                <?php foreach ($screeningDates as $screeningDate):
+                    $screeningDateValue = $screeningDate->format('Y-m-d');
+                ?>
+                    <a class="screening-date-option <?= $screeningDateValue === $selected_show_date ? 'active' : '' ?>" href="book.php?movie_id=<?= (int)$movie_id ?>&amp;date=<?= rawurlencode($screeningDateValue) ?>&amp;show_time=<?= rawurlencode($selected_showtime) ?>#booking" <?= $screeningDateValue === $selected_show_date ? 'aria-current="date"' : '' ?>>
+                        <small><?= htmlspecialchars($screeningDate->format('D'), ENT_QUOTES, 'UTF-8') ?></small>
+                        <strong><?= htmlspecialchars($screeningDate->format('M d'), ENT_QUOTES, 'UTF-8') ?></strong>
+                    </a>
+                <?php endforeach; ?>
+            </div>
+            <form class="booking-date-form" method="GET" action="book.php">
+                <input type="hidden" name="movie_id" value="<?= (int)$movie_id ?>">
+                <input type="hidden" name="show_time" value="<?= htmlspecialchars($selected_showtime, ENT_QUOTES, 'UTF-8') ?>">
+                <label for="bookingShowDate">Choose another date</label>
+                <input id="bookingShowDate" type="date" name="date" min="<?= htmlspecialchars($minimum_show_date, ENT_QUOTES, 'UTF-8') ?>" value="<?= htmlspecialchars($selected_show_date, ENT_QUOTES, 'UTF-8') ?>" required>
+                <button class="btn btn-outline btn-sm" type="submit">Show times</button>
+            </form>
+        </section>
+
         <div class="booking-layout">
             
             <!-- Left Column -->
@@ -631,10 +663,19 @@ body::before {
                         <i class="fa-regular fa-clock" style="color: var(--accent); margin-right: 6px;"></i> 1. Select Showtime
                     </h4>
                     <div style="display: flex; flex-wrap: wrap; gap: 10px;">
-                        <?php foreach($available_times as $time): ?>
-                            <a href="book.php?movie_id=<?= $movie_id ?>&show_time=<?= urlencode($time) ?>&date=<?= urlencode($selected_show_date) ?>" class="time-chip <?= ($selected_showtime == $time) ? 'active' : '' ?>">
-                                <i class="fa-solid fa-sun" style="font-size: 11px; margin-right: 4px;"></i> <?= htmlspecialchars($time) ?>
-                            </a>
+                        <?php foreach($available_times as $time):
+                            $timeSeatCount = (int)($screeningSeatCounts[strtolower($time)] ?? 0);
+                            $timeSoldOut = $timeSeatCount >= 96;
+                        ?>
+                            <?php if ($timeSoldOut): ?>
+                                <span class="time-chip sold-out" aria-disabled="true" title="All seats for this screening are booked">
+                                    <i class="fa-solid fa-ban" style="font-size: 11px; margin-right: 4px;"></i> <?= htmlspecialchars(theaterFormatShowtime($time), ENT_QUOTES, 'UTF-8') ?> · Sold out
+                                </span>
+                            <?php else: ?>
+                                <a href="book.php?movie_id=<?= $movie_id ?>&show_time=<?= urlencode($time) ?>&date=<?= urlencode($selected_show_date) ?>#booking" class="time-chip <?= ($selected_showtime == $time) ? 'active' : '' ?>">
+                                    <i class="fa-regular fa-clock" style="font-size: 11px; margin-right: 4px;"></i> <?= htmlspecialchars(theaterFormatShowtime($time), ENT_QUOTES, 'UTF-8') ?>
+                                </a>
+                            <?php endif; ?>
                         <?php endforeach; ?>
                         <?php if (!$available_times): ?>
                             <p class="movie-details-empty">No showtimes are currently listed for this date. Please check back later.</p>
@@ -728,11 +769,11 @@ body::before {
                         </div>
                         <div style="display:flex; justify-content:space-between; margin-bottom:8px;">
                             <span style="color:var(--text-muted);">Screening Date:</span>
-                            <span style="color:#fff;"><?= htmlspecialchars(date('M d, Y', strtotime($selected_show_date)), ENT_QUOTES, 'UTF-8') ?></span>
+                            <span style="color:#fff;"><?= htmlspecialchars(DateTimeImmutable::createFromFormat('!Y-m-d', $selected_show_date, $theater_timezone)->format('M d, Y'), ENT_QUOTES, 'UTF-8') ?></span>
                         </div>
                         <div style="display:flex; justify-content:space-between; margin-bottom:8px;">
                             <span style="color:var(--text-muted);">Showtime:</span>
-                            <span style="color:#fff;"><?= htmlspecialchars($selected_showtime) ?></span>
+                            <span style="color:#fff;"><?= htmlspecialchars(theaterFormatShowtime($selected_showtime), ENT_QUOTES, 'UTF-8') ?></span>
                         </div>
                         <div id="discountNoticeContainer" style="display:none; background: rgba(16, 185, 129, 0.12); border: 1px dashed rgba(16, 185, 129, 0.4); padding: 8px; border-radius: 6px; margin-top: 8px; font-size: 12px; color: #34d399; text-align: center;">
                             <i class="fa-solid fa-tags"></i> <span id="discountText"></span>
@@ -751,7 +792,7 @@ body::before {
                         <input type="hidden" name="payment_method" id="payment_method_input" value="eSewa">
 
                         <!-- Payment Box -->
-                        <div id="paymentBoxContainer" style="background: rgba(9, 13, 22, 0.8); border-radius: var(--radius-md); padding: 16px; border: 1px solid var(--border-color); margin-bottom: 18px; text-align: center;">
+                        <div id="paymentBoxContainer" class="booking-payment-box" style="border-radius: var(--radius-md); padding: 16px; border: 1px solid var(--border-color); margin-bottom: 18px; text-align: center;">
                             <p style="font-size: 13px; font-weight: 700; color: #38bdf8; margin-bottom: 10px;">
                                 <i class="fa-solid fa-qrcode"></i> <?= $is_upcoming ? 'Pre-Order Payment & Scan QR' : 'Choose Payment & Scan QR' ?>
                             </p>

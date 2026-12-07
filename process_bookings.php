@@ -119,7 +119,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $stmt->bind_param("iisssdsss", $_SESSION['user_id'], $movie_id, $joined_seats, $selected_showtime, $show_date, $total_amount, $payment_method, $txn_id, $ticket_code);
         $stmt->execute();
         $booking_id = $conn->insert_id;
-        $notification = 'Booking #' . $booking_id . ' confirmed for ' . (string)$show_date . ' at ' . $selected_showtime . '. Payment status: Success.';
+        $notification = 'Booking #' . $booking_id . ' confirmed for ' . (string)$show_date . ' at ' . theaterFormatShowtime($selected_showtime) . '. Payment status: Success.';
         theaterCreateUserNotification($conn, (int)$_SESSION['user_id'], $notification, 'booking_confirmation');
         $conn->commit();
         $bookingTransactionStarted = false;

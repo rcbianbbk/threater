@@ -1,10 +1,12 @@
 <?php
 require_once __DIR__ . '/includes/session.php';
+require_once __DIR__ . '/includes/customer_helpers.php';
 theaterConfigureSession();
 if (session_status() !== PHP_SESSION_ACTIVE) {
     session_start();
 }
 
+date_default_timezone_set('Asia/Kathmandu');
 ini_set('display_errors', '0');
 ini_set('log_errors', '1');
 header('Cache-Control: no-store, private');
@@ -25,13 +27,17 @@ if (($_GET['expired'] ?? '') === '1') {
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $submittedToken = $_POST['csrf_token'] ?? '';
     $emailInput = $_POST['email'] ?? '';
+    $birthDateInput = $_POST['date_of_birth'] ?? '';
     $email = is_string($emailInput) ? strtolower(trim($emailInput)) : '';
+    $birthDate = is_string($birthDateInput) ? trim($birthDateInput) : '';
 
     if (!is_string($submittedToken) || !hash_equals($csrfToken, $submittedToken)) {
         http_response_code(403);
         $error = 'Your session expired. Reload this page and try again.';
     } elseif (strlen($email) > 100 || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
         $error = 'Enter a valid email address.';
+    } elseif (!theaterValidOptionalBirthDate($birthDate)) {
+        $error = 'Enter a valid date of birth.';
     } else {
         $connection = null;
         $transactionStarted = false;
@@ -71,11 +77,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $recordRequest->close();
                 $connection->query('DELETE FROM password_reset_requests WHERE created_at < DATE_SUB(NOW(), INTERVAL 1 DAY)');
 
-                $lookup = $connection->prepare('SELECT id, email FROM users WHERE email = ? LIMIT 1');
+                $lookup = $connection->prepare('SELECT id, email, date_of_birth FROM users WHERE email = ? LIMIT 1');
                 $lookup->bind_param('s', $email);
                 $lookup->execute();
                 $user = $lookup->get_result()->fetch_assoc();
                 $lookup->close();
+                if ($user && !empty($user['date_of_birth'])
+                    && ($birthDate === '' || !hash_equals((string)$user['date_of_birth'], $birthDate))) {
+                    $user = null;
+                }
 
                 $resetUrl = null;
                 if ($user) {
@@ -155,7 +165,7 @@ $escape = function ($value) {
             </a>
             <p class="password-reset-step-label">Account recovery</p>
             <h1 class="password-reset-title" id="passwordResetTitle">Forgot your password?</h1>
-            <p class="password-reset-description">Enter the email address linked to your account. We’ll send a one-time reset link if an account is registered.</p>
+            <p class="password-reset-description">Enter the email address and, if your account has one on file, your date of birth. We’ll send a one-time reset link when the details match.</p>
             <div class="password-reset-progress" aria-label="Reset progress">
                 <span class="active"></span><span></span><span></span>
             </div>
@@ -172,6 +182,10 @@ $escape = function ($value) {
                 <div class="password-reset-field">
                     <label for="resetEmail">Email address</label>
                     <input id="resetEmail" type="email" name="email" maxlength="100" autocomplete="email" required placeholder="you@example.com">
+                </div>
+                <div class="password-reset-field">
+                    <label for="resetBirthDate">Date of birth <span>(if provided on your account)</span></label>
+                    <input id="resetBirthDate" type="date" name="date_of_birth" max="<?= date('Y-m-d') ?>" autocomplete="bday">
                 </div>
                 <button class="password-reset-submit" type="submit"><i class="fa-solid fa-paper-plane" aria-hidden="true"></i> Send reset link</button>
             </form>

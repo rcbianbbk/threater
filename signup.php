@@ -1,5 +1,6 @@
 <?php
 $page_title = "Create Customer Account";
+date_default_timezone_set('Asia/Kathmandu');
 include 'db.php';
 require_once __DIR__ . '/includes/customer_signup_handler.php';
 

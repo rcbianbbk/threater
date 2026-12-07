@@ -1277,6 +1277,9 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
         .account-form-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:15px; }
         .account-form-grid label { display:grid; gap:7px; color:#cbd5e1; font-size:12px; font-weight:700; }
         .account-password-field { grid-column:1/-1; }
+        .account-password-control { position:relative; }
+        .account-password-control input { padding-right:48px !important; }
+        .account-password-toggle { position:absolute; top:50%; right:8px; display:grid; width:34px; height:34px; place-items:center; transform:translateY(-50%); border:0; border-radius:7px; background:transparent; color:#94a3b8; cursor:pointer; }
         .account-form-grid input, .account-form-grid select { width:100%; min-height:42px; padding:10px 12px; color:#f8fafc; border:1px solid var(--pro-border); border-radius:9px; background:#080b12; font:inherit; box-sizing:border-box; }
         .account-modal-actions { justify-content:flex-end; margin-top:22px; }
         .account-cancel-button, .account-save-button { min-height:42px; padding:10px 15px; border-radius:9px; font-weight:700; cursor:pointer; }
@@ -1539,7 +1542,7 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
                         <?php foreach ($todays_shows as $show):
                             $occupancy = min(100, (int)round(((int)$show['tickets'] / max(1, $theater_capacity)) * 100)); ?>
                             <div class="show-occupancy-row">
-                                <strong><?= $h($show['title']) ?> · <?= $h($show['show_time'] ?: 'Time not set') ?></strong>
+                                <strong><?= $h($show['title']) ?> · <?= $h(theaterFormatShowtime($show['show_time'] ?? '') ?: 'Time not set') ?></strong>
                                 <small><?= (int)$show['tickets'] ?> of <?= (int)$theater_capacity ?> seats booked (<?= $occupancy ?>%)</small>
                                 <div class="occupancy-track"><span style="width:<?= $occupancy ?>%;"></span></div>
                             </div>
@@ -1696,7 +1699,7 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
                                     <td><span style="font-weight:600; color:#e2e8f0;"><?= $h($b['movie_title']) ?></span></td>
                                     <td>
                                         <span class="show-date-chip"><i class="fa-regular fa-calendar"></i> <?= $h(date('M d, Y', strtotime($row_show_date))) ?></span>
-                                        <small style="display:block; margin-top:5px; color:#94a3b8; font-size:11px;"><?= $h($b['show_time'] ?? '') ?></small>
+                                        <small style="display:block; margin-top:5px; color:#94a3b8; font-size:11px;"><?= $h(theaterFormatShowtime($b['show_time'] ?? '')) ?></small>
                                         <?php if ($is_preorder): ?><span class="booking-status-badge preorder" style="margin-top:5px;">Pre-order</span><?php endif; ?>
                                     </td>
                                     <td><span style="color:#38bdf8; background:rgba(56,189,248,.1); padding:5px 10px; border-radius:8px; font-size:12px; font-weight:700;"><?= $h($b['seat_number']) ?></span></td>
@@ -1768,7 +1771,7 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
                                         <td><?= $h($arch['user_name']) ?><small class="ticket-user-email"><?= $h($arch['user_email']) ?></small></td>
                                         <td><?= $h($archive_movie) ?></td>
                                         <td><span style="color:#38bdf8; font-weight:700;"><?= $h($arch['seat_number']) ?></span></td>
-                                        <td><span class="show-date-chip"><?= $h(date('M d, Y', strtotime($arch_show_date))) ?></span><small class="ticket-user-email"><?= $h($arch['show_time'] ?? '') ?></small></td>
+                                        <td><span class="show-date-chip"><?= $h(date('M d, Y', strtotime($arch_show_date))) ?></span><small class="ticket-user-email"><?= $h(theaterFormatShowtime($arch['show_time'] ?? '')) ?></small></td>
                                         <td><span class="account-badge active">Released</span></td>
                                         <td style="white-space:nowrap; color:#94a3b8;"><?= $h(date('M d, Y H:i', strtotime((string)$arch['archived_at']))) ?></td>
                                         <td>
@@ -1830,7 +1833,7 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
                                 <td><?= $h($ticket['user_name']) ?><small class="ticket-user-email"><?= $h($ticket['user_email']) ?></small></td>
                                 <td><?= $h($ticket['movie_title']) ?></td>
                                 <td><?= $h($ticket['seat_number']) ?></td>
-                                <td><?= $h(date('M d, Y', strtotime($ticket_show_date))) ?><small class="ticket-user-email"><?= $h($ticket['show_time']) ?></small></td>
+                                <td><?= $h(date('M d, Y', strtotime($ticket_show_date))) ?><small class="ticket-user-email"><?= $h(theaterFormatShowtime($ticket['show_time'] ?? '')) ?></small></td>
                                 <td><span class="booking-status-badge <?= $ticket_cancelled ? 'cancelled' : 'active' ?>"><?= $ticket_cancelled ? 'Cancelled / Refunded' : 'Active' ?></span></td>
                                 <td><?= $h(date('M d, Y H:i', strtotime($ticket['booking_date']))) ?></td>
                                 <td><a href="ticket.php?id=<?= (int)$ticket['id'] ?>" target="_blank" rel="noopener">Open</a></td>
@@ -2027,7 +2030,7 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
                     <label>Email address<input type="email" name="email" maxlength="100" required></label>
                     <label>Phone<input type="text" name="phone" maxlength="20"></label>
                     <label>Role<select name="role"><option value="member">Customer</option><option value="admin">Admin</option></select></label>
-                    <label class="account-password-field">Temporary password<input type="password" name="password" minlength="8" autocomplete="new-password" required></label>
+                    <label class="account-password-field">Temporary password<div class="account-password-control"><input id="temporaryCustomerPassword" type="password" name="password" minlength="8" autocomplete="new-password" required><button type="button" class="account-password-toggle" data-password-toggle="temporaryCustomerPassword" aria-label="Show password"><i class="fa-regular fa-eye" aria-hidden="true"></i></button></div></label>
                 </div>
                 <div class="account-modal-actions">
                     <button type="button" class="account-cancel-button" onclick="closeCreateCustomerModal()">Cancel</button>
@@ -2648,5 +2651,6 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
         if (event.key === 'Escape') closeProfilePreview();
     });
     </script>
+<script defer src="assets/js/password-toggle.js"></script>
 </body>
 </html>

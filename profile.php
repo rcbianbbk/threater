@@ -1,5 +1,6 @@
 <?php
 $page_title = 'My Profile';
+date_default_timezone_set('Asia/Kathmandu');
 include 'db.php';
 require_once __DIR__ . '/includes/customer_helpers.php';
 
@@ -324,7 +325,10 @@ include 'includes/header.php';
                     <input type="hidden" name="action" value="change_password">
                     <div class="form-group customer-profile-full">
                         <label class="form-label" for="currentPassword">Current Password</label>
-                        <input id="currentPassword" class="form-control" type="password" name="current_password" autocomplete="current-password" required>
+                        <div class="password-toggle-field">
+                            <input id="currentPassword" class="form-control" type="password" name="current_password" autocomplete="current-password" required>
+                            <button type="button" class="password-toggle-button" data-password-toggle="currentPassword" aria-label="Show password"><i class="fa-regular fa-eye" aria-hidden="true"></i></button>
+                        </div>
                     </div>
                     <div class="form-group">
                         <label class="form-label" for="newPassword">New Password</label>
