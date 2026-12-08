@@ -13,7 +13,7 @@ if ($movieId === false || $movieId < 1 || !theaterIsValidReleaseDate($showDate) 
     exit();
 }
 
-$movieStmt = $conn->prepare('SELECT show_times FROM movies WHERE id = ? LIMIT 1');
+$movieStmt = $conn->prepare('SELECT id FROM movies WHERE id = ? LIMIT 1');
 if (!$movieStmt) {
     throw new RuntimeException('Unable to verify the screening.');
 }
@@ -26,12 +26,14 @@ if (!$movie) {
     echo json_encode(['error' => 'Movie not found.']);
     exit();
 }
-$validTimes = array_filter(array_map('trim', explode(',', (string)($movie['show_times'] ?? ''))));
+$timezone = new DateTimeZone('Asia/Kathmandu');
+$today = (new DateTimeImmutable('now', $timezone))->format('Y-m-d');
+$schedule = theaterGetMovieScreeningSchedule($conn, $movieId, $today);
 $validTime = false;
-foreach ($validTimes as $time) {
+foreach (($schedule[$showDate] ?? []) as $time => $showConfig) {
     if (strcasecmp($time, $showTime) === 0) {
         $validTime = true;
-        $showTime = $time;
+        $showTime = (string)$time;
         break;
     }
 }
@@ -41,21 +43,7 @@ if (!$validTime) {
     exit();
 }
 
-$bookingsStmt = $conn->prepare("SELECT seat_number FROM bookings
-    WHERE movie_id = ? AND COALESCE(show_date, DATE(booking_date)) = ? AND show_time = ?
-      AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled')
-      AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')");
-$bookingsStmt->bind_param('iss', $movieId, $showDate, $showTime);
-$bookingsStmt->execute();
-$result = $bookingsStmt->get_result();
-$bookedSeats = [];
-while ($row = $result->fetch_assoc()) {
-    foreach (explode(',', (string)$row['seat_number']) as $seat) {
-        $seat = trim($seat);
-        if ($seat !== '') {
-            $bookedSeats[$seat] = true;
-        }
-    }
-}
-$bookingsStmt->close();
-echo json_encode(['booked' => array_keys($bookedSeats)], JSON_UNESCAPED_SLASHES);
+echo json_encode(
+    theaterGetSeatStatesForShow($conn, $movieId, $showDate, $showTime),
+    JSON_UNESCAPED_SLASHES
+);

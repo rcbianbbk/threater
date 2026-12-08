@@ -46,33 +46,39 @@ if (!empty($_SESSION['user_id'])) {
 $timezone = new DateTimeZone('Asia/Kathmandu');
 $now = new DateTimeImmutable('now', $timezone);
 $today = $now->format('Y-m-d');
+$bookingWindow = theaterGetRollingBookingWindow($now);
 $isUpcoming = theaterMovieIsUpcoming($movie, $today);
 $isArchived = theaterMovieIsArchived($movie, $today);
-$releaseDate = trim((string)($movie['release_date'] ?? ''));
-$minimumDate = $isUpcoming && $releaseDate !== '' && $releaseDate >= $today
-    ? $releaseDate
-    : $today;
+$minimumDate = $today;
+$screeningSchedule = theaterGetMovieScreeningSchedule(
+    $conn,
+    $movieId,
+    $minimumDate
+);
+$nextAdvanceShow = $screeningSchedule ? null : theaterGetNextAdvanceScreeningDate($conn, $movieId);
+$isArchived = $isArchived && !$screeningSchedule && !$nextAdvanceShow;
+$hasPublishedSchedule = (bool)$screeningSchedule;
+$screeningDates = [];
+foreach (array_keys($screeningSchedule) as $scheduledDate) {
+    $screeningDates[] = DateTimeImmutable::createFromFormat('!Y-m-d', $scheduledDate, $timezone);
+}
 $requestedDate = is_string($_GET['date'] ?? null) ? trim($_GET['date']) : '';
-$selectedDate = theaterIsValidReleaseDate($requestedDate) && $requestedDate >= $minimumDate
+$selectedDate = theaterIsValidReleaseDate($requestedDate) && isset($screeningSchedule[$requestedDate])
     ? $requestedDate
-    : $minimumDate;
-$allShowtimes = array_values(array_filter(array_map(
-    'trim',
-    explode(',', (string)($movie['show_times'] ?? ''))
-)));
-$hasConfiguredShowtimes = count($allShowtimes) > 0;
+    : ($screeningDates ? $screeningDates[0]->format('Y-m-d') : $minimumDate);
+$allShowtimes = array_keys($screeningSchedule[$selectedDate] ?? []);
+$hasConfiguredShowtimes = $allShowtimes !== [];
 $showtimes = $allShowtimes;
 if ($selectedDate === $today && !$isArchived) {
     $showtimes = array_values(array_filter($showtimes, static function ($showtime) use ($now) {
-        $passed = theaterShowtimeHasPassed($showtime, $now);
-        return $passed === null || !$passed;
+        return theaterShowtimeHasPassed($showtime, $now) !== true;
     }));
 }
-$screeningDates = theaterDailyScreeningDates($selectedDate);
 $screeningSeatCounts = theaterGetScreeningSeatCounts($conn, $movieId, $selectedDate);
 $firstAvailableShowtime = null;
 foreach ($showtimes as $showtime) {
-    if (($screeningSeatCounts[strtolower($showtime)] ?? 0) < 96) {
+    $showConfig = $screeningSchedule[$selectedDate][$showtime];
+    if (($screeningSeatCounts[strtolower(theaterFormatShowtime($showtime))] ?? 0) < theaterSeatLayoutCapacity($showConfig['seat_layout'])) {
         $firstAvailableShowtime = $showtime;
         break;
     }
@@ -113,7 +119,7 @@ include 'includes/header.php';
             </div>
             <div class="movie-details-copy">
                 <a class="movie-details-back" href="index.php#movies"><i class="fa-solid fa-arrow-left"></i> Back to movies</a>
-                <p class="home-eyebrow"><span></span> <?= $isUpcoming ? 'COMING SOON' : ($isArchived ? 'FROM THE ARCHIVE' : 'NOW SHOWING') ?></p>
+                <p class="home-eyebrow"><span></span> <?= $isUpcoming ? 'COMING SOON' : ($isArchived ? 'FROM THE ARCHIVE' : ($hasPublishedSchedule ? 'NOW SHOWING' : 'SCHEDULE PENDING')) ?></p>
                 <h1><?= htmlspecialchars($movie['title'], ENT_QUOTES, 'UTF-8') ?></h1>
                 <div class="movie-details-rating">
                     <?php if ($rating !== null): ?>
@@ -134,6 +140,12 @@ include 'includes/header.php';
                     <span><i class="fa-regular fa-clock"></i> <?= (int)$movie['duration'] ?> min</span>
                 </div>
                 <p class="movie-details-description"><?= nl2br(htmlspecialchars((string)($movie['description'] ?: 'Movie description is not available yet.'), ENT_QUOTES, 'UTF-8')) ?></p>
+                <?php if (!empty($movie['director'])): ?>
+                    <p class="movie-details-release"><strong>Director:</strong> <?= htmlspecialchars((string)$movie['director'], ENT_QUOTES, 'UTF-8') ?></p>
+                <?php endif; ?>
+                <?php if (!empty($movie['cast_members'])): ?>
+                    <p class="movie-details-release"><strong>Cast:</strong> <?= htmlspecialchars((string)$movie['cast_members'], ENT_QUOTES, 'UTF-8') ?></p>
+                <?php endif; ?>
                 <?php if (!empty($movie['release_date'])): ?>
                     <p class="movie-details-release"><i class="fa-regular fa-calendar"></i> <?= $isUpcoming ? 'Releases' : 'Released' ?> <?= htmlspecialchars(date('F j, Y', strtotime($movie['release_date'])), ENT_QUOTES, 'UTF-8') ?></p>
                 <?php endif; ?>
@@ -157,7 +169,7 @@ include 'includes/header.php';
                     <?php if (!$isArchived && $hasConfiguredShowtimes): ?>
                         <a class="btn btn-primary btn-lg" href="#showtimes"><i class="fa-solid fa-ticket"></i> <?= $isUpcoming ? 'Pre-order tickets' : 'Choose a show' ?></a>
                     <?php elseif (!$isArchived): ?>
-                        <span class="movie-trailer-coming">Showtimes unavailable</span>
+                        <span class="movie-trailer-coming" role="status"><?= $nextAdvanceShow ? 'Advance booking opens when the show enters the 7-day window.' : 'No showtime published yet. An administrator must configure a real schedule before booking opens.' ?></span>
                     <?php endif; ?>
                     <a class="movie-details-rate" href="rate_movie.php?movie_id=<?= (int)$movieId ?>"><i class="fa-regular fa-star"></i> Rate this movie</a>
                 </div>
@@ -170,9 +182,22 @@ include 'includes/header.php';
             <div>
                 <p class="home-eyebrow"><span></span> YOUR CINEMA NIGHT</p>
                 <h2>Choose a showtime</h2>
-                <p>Choose a date from the daily schedule configured for this movie. Times and seat availability come from the current schedule and bookings.</p>
+                <p>Choose from published screening dates and showtimes. Seat availability is updated from current bookings.</p>
             </div>
-            <span class="movie-details-price">From <strong>Rs. <?= number_format((float)$movie['price'], 2) ?></strong></span>
+            <?php
+            $screeningPrices = [];
+            foreach ($screeningSchedule as $dateSchedule) {
+                foreach ($dateSchedule as $showConfig) {
+                    $screeningPrices[] = (float)$showConfig['price'];
+                }
+            }
+            $startingPrice = $screeningPrices ? min($screeningPrices) : (float)$movie['price'];
+            ?>
+            <?php if ($screeningPrices): ?>
+                <span class="movie-details-price">From <strong>Rs. <?= number_format($startingPrice, 2) ?></strong></span>
+            <?php else: ?>
+                    <span class="movie-details-price">Prices appear with confirmed showtimes</span>
+            <?php endif; ?>
         </div>
 
         <?php if ($isArchived): ?>
@@ -181,7 +206,7 @@ include 'includes/header.php';
             <form class="movie-date-form" method="GET" action="movie.php">
                 <input type="hidden" name="id" value="<?= (int)$movieId ?>">
                 <label for="movieShowDate">Screening date</label>
-                <input id="movieShowDate" type="date" name="date" min="<?= htmlspecialchars($minimumDate, ENT_QUOTES, 'UTF-8') ?>" value="<?= htmlspecialchars($selectedDate, ENT_QUOTES, 'UTF-8') ?>" required>
+                <input id="movieShowDate" type="date" name="date" min="<?= htmlspecialchars($minimumDate, ENT_QUOTES, 'UTF-8') ?>" max="<?= htmlspecialchars($bookingWindow['end'], ENT_QUOTES, 'UTF-8') ?>" value="<?= htmlspecialchars($selectedDate, ENT_QUOTES, 'UTF-8') ?>" required>
                 <button class="btn btn-outline" type="submit"><i class="fa-solid fa-calendar-check"></i> Check date</button>
             </form>
 
@@ -197,7 +222,7 @@ include 'includes/header.php';
             </div>
 
             <?php if (!$showtimes): ?>
-                <div class="movie-details-empty"><i class="fa-regular fa-clock"></i><strong><?= $hasConfiguredShowtimes ? 'No showtimes remain for this date.' : 'No showtimes are currently listed.' ?></strong><span><?= $hasConfiguredShowtimes ? 'Choose another day to see upcoming screenings.' : 'Please check back later for a confirmed schedule.' ?></span></div>
+                <div class="movie-details-empty"><i class="fa-regular fa-clock"></i><strong><?= $nextAdvanceShow ? 'Booking opens when the show enters the 7-day window.' : ($hasConfiguredShowtimes ? 'No showtimes remain for this date.' : ($isUpcoming ? 'Advance booking is not available yet.' : 'No active showtimes are currently listed.')) ?></strong><span><?= $nextAdvanceShow ? 'A real show is scheduled for ' . htmlspecialchars((string)$nextAdvanceShow['show_date'], ENT_QUOTES, 'UTF-8') . '. The current booking window ends ' . htmlspecialchars($bookingWindow['end'], ENT_QUOTES, 'UTF-8') . ' (Nepal time).' : ($hasConfiguredShowtimes ? 'Choose another published screening date.' : 'A cinema administrator must publish a real date, hall, seat layout and price before booking opens.') ?></span></div>
             <?php else: ?>
                 <form class="movie-showtime-form" method="GET" action="book.php">
                     <input type="hidden" name="movie_id" value="<?= (int)$movieId ?>">
@@ -206,13 +231,15 @@ include 'includes/header.php';
                         <legend>Available times</legend>
                         <div class="movie-showtime-options">
                             <?php foreach ($showtimes as $showtime):
-                                $timeKey = strtolower($showtime);
-                                $seatsRemaining = max(0, 96 - (int)($screeningSeatCounts[$timeKey] ?? 0));
+                                $timeKey = strtolower(theaterFormatShowtime($showtime));
+                                $showConfig = $screeningSchedule[$selectedDate][$showtime];
+                                $seatCapacity = theaterSeatLayoutCapacity($showConfig['seat_layout']);
+                                $seatsRemaining = max(0, $seatCapacity - (int)($screeningSeatCounts[$timeKey] ?? 0));
                                 $isSoldOut = $seatsRemaining === 0;
                             ?>
                                 <label class="<?= $isSoldOut ? 'sold-out' : '' ?>">
                                     <input type="radio" name="show_time" value="<?= htmlspecialchars($showtime, ENT_QUOTES, 'UTF-8') ?>" <?= $showtime === $firstAvailableShowtime ? 'checked required' : '' ?> <?= $isSoldOut ? 'disabled' : '' ?>>
-                                    <span><i class="fa-regular fa-clock"></i> <?= htmlspecialchars(theaterFormatShowtime($showtime), ENT_QUOTES, 'UTF-8') ?><small><?= $isSoldOut ? 'Sold out' : $seatsRemaining . ' seats left' ?></small></span>
+                                    <span><i class="fa-regular fa-clock"></i> <?= htmlspecialchars(theaterFormatShowtime($showtime), ENT_QUOTES, 'UTF-8') ?><small><?= htmlspecialchars($showConfig['screen_name'], ENT_QUOTES, 'UTF-8') ?> · Rs. <?= number_format((float)$showConfig['price'], 2) ?> · <?= $isSoldOut ? 'Sold out' : $seatsRemaining . ' seats left' ?></small></span>
                                 </label>
                             <?php endforeach; ?>
                         </div>

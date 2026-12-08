@@ -13,6 +13,7 @@ if (!isset($_SESSION['user_id'])) {
 }
 
 $user_id = intval($_SESSION['user_id']);
+theaterExpirePendingBookings($conn);
 
 $bookings_stmt = $conn->prepare("
     SELECT b.*, m.title as movie_title, m.poster_image, m.duration, m.genre 
@@ -61,8 +62,15 @@ include 'includes/header.php';
         <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 24px;">
             <?php while($b = $bookings_res->fetch_assoc()): 
                 $ticket_code = $b['ticket_code'] ?: ('CW-' . str_pad($b['id'], 6, '0', STR_PAD_LEFT));
-                $poster = !empty($b['poster_image']) ? $b['poster_image'] : 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=400';
+                $poster = theaterMoviePosterUrl([
+                    'id' => (int)$b['movie_id'],
+                    'poster_image' => (string)($b['poster_image'] ?? ''),
+                    'title' => (string)$b['movie_title'],
+                ]);
                 $payment_status = ucfirst(strtolower(trim((string)($b['payment_status'] ?? 'success'))));
+                $booking_state = ucfirst(strtolower(trim((string)($b['status'] ?? 'active'))));
+                $ticket_is_verified = strtolower($booking_state) === 'active'
+                    && in_array(strtolower($payment_status), ['success', 'verified'], true);
             ?>
                 <div class="glass-card" style="border-radius: var(--radius-lg); overflow: hidden; display: flex; flex-direction: column;">
                     
@@ -71,14 +79,14 @@ include 'includes/header.php';
                         <span style="font-size: 11px; font-weight: 700; color: #818cf8; letter-spacing: 1px;">
                             <i class="fa-solid fa-ticket"></i> <?= htmlspecialchars($ticket_code) ?>
                         </span>
-                        <span class="booking-status-badge <?= in_array($payment_status, ['Success', 'Verified'], true) ? 'active' : 'payment' ?>">
-                            <i class="fa-solid <?= in_array($payment_status, ['Success', 'Verified'], true) ? 'fa-circle-check' : 'fa-clock' ?>" style="font-size:10px;"></i> <?= htmlspecialchars($payment_status, ENT_QUOTES, 'UTF-8') ?>
+                        <span class="booking-status-badge <?= $ticket_is_verified ? 'active' : 'payment' ?>">
+                            <i class="fa-solid <?= $ticket_is_verified ? 'fa-circle-check' : 'fa-clock' ?>" style="font-size:10px;"></i> <?= htmlspecialchars($booking_state === 'Expired' ? 'Expired' : $payment_status, ENT_QUOTES, 'UTF-8') ?>
                         </span>
                     </div>
 
                     <!-- Card Body -->
                     <div style="padding: 20px; display: flex; gap: 16px; flex-grow: 1;">
-                        <img src="<?= htmlspecialchars($poster) ?>" alt="<?= htmlspecialchars($b['movie_title']) ?>" style="width: 80px; height: 115px; object-fit: cover; border-radius: 8px; border: 1px solid var(--border-color);">
+                        <img src="<?= htmlspecialchars($poster, ENT_QUOTES, 'UTF-8') ?>" alt="<?= htmlspecialchars($b['movie_title'], ENT_QUOTES, 'UTF-8') ?>" onerror="this.onerror=null;this.src='assets/images/movie-poster-placeholder.svg'" style="width: 80px; height: 115px; object-fit: cover; border-radius: 8px; border: 1px solid var(--border-color);">
                         
                         <div style="flex-grow: 1;">
                             <h3 style="font-size: 17px; margin-bottom: 6px; color: #fff;"><?= htmlspecialchars($b['movie_title']) ?></h3>
@@ -106,11 +114,11 @@ include 'includes/header.php';
                     <!-- Card Bottom Footer with Action -->
                     <div style="padding: 14px 20px; background: rgba(15,23,42,0.6); border-top: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center;">
                         <div>
-                            <small style="color: var(--text-dim); display: block; font-size: 11px;">Paid Amount</small>
+                            <small style="color: var(--text-dim); display: block; font-size: 11px;"><?= $ticket_is_verified ? 'Total Amount' : 'Amount / Payment Status' ?></small>
                             <strong style="color: #34d399; font-size: 15px;">Rs. <?= number_format($b['total_amount'] ?? 350, 2) ?></strong>
                         </div>
-                        <a href="ticket.php?id=<?= $b['id'] ?>" class="btn btn-accent btn-sm">
-                            <i class="fa-solid fa-receipt"></i> View E-Ticket
+                        <a href="ticket.php?id=<?= (int)$b['id'] ?>" class="btn btn-accent btn-sm">
+                            <i class="fa-solid <?= $ticket_is_verified ? 'fa-receipt' : 'fa-clock' ?>"></i> <?= $ticket_is_verified ? 'View E-Ticket' : 'View Status' ?>
                         </a>
                     </div>
 
@@ -130,6 +138,45 @@ include 'includes/header.php';
                 <i class="fa-solid fa-clapperboard"></i> Browse Now Showing
             </a>
         </div>
+    <?php endif; ?>
+
+    <?php
+    $archived_stmt = $conn->prepare("
+        SELECT b.*, COALESCE(m.title, 'Archived movie') AS movie_title
+        FROM booking_archive b
+        LEFT JOIN movies m ON b.movie_id = m.id
+        WHERE b.user_id = ?
+        ORDER BY b.id DESC
+    ");
+    $archived_stmt->bind_param('i', $user_id);
+    $archived_stmt->execute();
+    $archived_bookings = $archived_stmt->get_result();
+    ?>
+    <?php if ($archived_bookings && $archived_bookings->num_rows > 0): ?>
+        <details class="cancelled-history" style="margin-top:24px;">
+            <summary><i class="fa-solid fa-box-archive"></i> Archived booking history (<?= (int)$archived_bookings->num_rows ?>)</summary>
+            <div class="table-responsive" style="margin-top:14px;">
+                <table class="custom-table cancelled-history-table">
+                    <thead><tr><th>Ticket</th><th>Movie</th><th>Seats</th><th>Screening</th><th>Status</th><th>Amount</th><th></th></tr></thead>
+                    <tbody>
+                    <?php while ($archived = $archived_bookings->fetch_assoc()):
+                        $archivedCode = $archived['ticket_code'] ?: ('CW-' . str_pad((string)$archived['id'], 6, '0', STR_PAD_LEFT));
+                        $archivedStatus = ucfirst(strtolower(trim((string)($archived['status'] ?? $archived['payment_status'] ?? 'archived'))));
+                    ?>
+                        <tr>
+                            <td><?= htmlspecialchars($archivedCode, ENT_QUOTES, 'UTF-8') ?></td>
+                            <td><?= htmlspecialchars($archived['movie_title'], ENT_QUOTES, 'UTF-8') ?></td>
+                            <td><?= htmlspecialchars($archived['seat_number'], ENT_QUOTES, 'UTF-8') ?></td>
+                            <td><?= htmlspecialchars((string)($archived['show_date'] ?: substr((string)$archived['booking_date'], 0, 10)), ENT_QUOTES, 'UTF-8') ?> · <?= htmlspecialchars(theaterFormatShowtime($archived['show_time'] ?? ''), ENT_QUOTES, 'UTF-8') ?></td>
+                            <td><?= htmlspecialchars($archivedStatus, ENT_QUOTES, 'UTF-8') ?> / <?= htmlspecialchars(ucfirst(strtolower((string)($archived['payment_status'] ?? 'unknown'))), ENT_QUOTES, 'UTF-8') ?></td>
+                            <td>Rs. <?= number_format((float)($archived['total_amount'] ?? 0), 2) ?></td>
+                            <td><a href="ticket.php?id=<?= (int)$archived['id'] ?>" class="btn btn-outline btn-sm">Details</a></td>
+                        </tr>
+                    <?php endwhile; ?>
+                    </tbody>
+                </table>
+            </div>
+        </details>
     <?php endif; ?>
 
     <?php if ($cancelled_bookings_res && $cancelled_bookings_res->num_rows > 0): ?>

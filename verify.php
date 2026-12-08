@@ -6,26 +6,43 @@ if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
+$phone = $_SESSION['temp_phone'] ?? '';
+if (!is_string($phone) || trim($phone) === '') {
+    theaterRedirect('signup.php');
+}
+$csrf_token = theaterSessionCsrfToken('verify_csrf');
 $msg = "";
 $err = "";
 
 if (isset($_POST['verify'])) {
-    $otp = trim($_POST['otp']);
-    $phone = $_SESSION['temp_phone'] ?? '';
+    $submitted_token = $_POST['csrf_token'] ?? '';
+    $otp_input = $_POST['otp'] ?? '';
+    $otp = is_string($otp_input) ? trim($otp_input) : '';
 
-    $stmt = $conn->prepare("SELECT * FROM users WHERE phone = ? AND otp = ?");
-    $stmt->bind_param("ss", $phone, $otp);
-    $stmt->execute();
-    $res = $stmt->get_result();
-
-    if ($res && $res->num_rows > 0) {
-        $update = $conn->prepare("UPDATE users SET is_verified = 1 WHERE phone = ?");
-        $update->bind_param("s", $phone);
-        $update->execute();
-        $_SESSION['success_msg'] = "Phone verified successfully! Please sign in.";
-        theaterRedirect('login.php');
+    if (!theaterVerifySessionCsrfToken('verify_csrf', $submitted_token)) {
+        http_response_code(403);
+        $err = 'Your session expired. Reload this page and try again.';
+    } elseif (!preg_match('/^\d{4,6}$/', $otp)) {
+        $err = 'Enter the verification code sent to your phone.';
     } else {
-        $err = "Invalid verification code. Please try again.";
+        $stmt = $conn->prepare("SELECT id FROM users WHERE phone = ? AND otp = ? LIMIT 1");
+        $stmt->bind_param("ss", $phone, $otp);
+        $stmt->execute();
+        $user = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+
+        if ($user) {
+            $user_id = (int)$user['id'];
+            $update = $conn->prepare("UPDATE users SET is_verified = 1, otp = NULL WHERE id = ?");
+            $update->bind_param("i", $user_id);
+            $update->execute();
+            $update->close();
+            unset($_SESSION['temp_phone'], $_SESSION['demo_otp'], $_SESSION['verify_csrf']);
+            $_SESSION['success_msg'] = "Phone verified successfully! Please sign in.";
+            theaterRedirect('login.php');
+        } else {
+            $err = "Invalid verification code. Please try again.";
+        }
     }
 }
 ?>
@@ -52,18 +69,15 @@ if (isset($_POST['verify'])) {
         
         <h2 style="font-size: 22px; margin-bottom: 6px;">Enter Security Code</h2>
         <p style="color: var(--text-muted); font-size: 13px; margin-bottom: 20px;">
-            We sent a verification code to your phone number.
+            Enter the one-time verification code sent to your phone number.
         </p>
 
-        <div style="background: rgba(99,102,241,0.1); border: 1px dashed rgba(99,102,241,0.3); border-radius: 8px; padding: 10px; font-size: 13px; color: #a5b4fc; margin-bottom: 20px;">
-            Demo OTP: <strong><?= $_SESSION['demo_otp'] ?? '1234' ?></strong>
-        </div>
-
         <?php if($err != ""): ?>
-            <div class="alert alert-danger"><i class="fa-solid fa-triangle-exclamation"></i> <?= $err ?></div>
+            <div class="alert alert-danger" role="alert"><i class="fa-solid fa-triangle-exclamation"></i> <?= htmlspecialchars($err, ENT_QUOTES, 'UTF-8') ?></div>
         <?php endif; ?>
 
         <form method="POST">
+            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8') ?>">
             <div class="form-group">
                 <input type="text" name="otp" class="form-control" maxlength="6" placeholder="• • • •" required autofocus style="text-align: center; font-size: 24px; letter-spacing: 8px; font-family: monospace;">
             </div>

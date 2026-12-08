@@ -98,6 +98,19 @@ function theaterShowtimeHasPassed($showtime, $now = null) {
     return $screening_time < $now;
 }
 
+function theaterIsValidShowtime($showtime) {
+    $showtime = strtoupper(trim((string)$showtime));
+    foreach (['!g:i A', '!H:i'] as $format) {
+        $candidate = DateTimeImmutable::createFromFormat($format, $showtime, new DateTimeZone('Asia/Kathmandu'));
+        $errors = DateTimeImmutable::getLastErrors();
+        if ($candidate !== false && ($errors === false || ($errors['warning_count'] === 0 && $errors['error_count'] === 0))) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 function theaterFormatShowtime($showtime) {
     $timezone = new DateTimeZone('Asia/Kathmandu');
     $showtime = trim((string)$showtime);
@@ -113,29 +126,184 @@ function theaterFormatShowtime($showtime) {
     return $showtime;
 }
 
-function theaterDailyScreeningDates($startDate, $days = 7) {
-    $timezone = new DateTimeZone('Asia/Kathmandu');
-    $startDate = (string)$startDate;
-    $date = DateTimeImmutable::createFromFormat('!Y-m-d', $startDate, $timezone);
-    $errors = DateTimeImmutable::getLastErrors();
-    if ($date === false
-        || $date->format('Y-m-d') !== $startDate
-        || ($errors !== false && ($errors['warning_count'] > 0 || $errors['error_count'] > 0))) {
+function theaterDefaultSeatLayout() {
+    $layout = [];
+    foreach (range('A', 'H') as $row) {
+        $layout[] = [
+            'label' => in_array($row, ['D', 'E'], true) ? 'VIP' : 'Std',
+            'row' => $row,
+            'seats' => 12,
+            'is_vip' => in_array($row, ['D', 'E'], true),
+        ];
+    }
+    return $layout;
+}
+
+function theaterParseSeatLayout($seatLayout) {
+    if ($seatLayout === null) {
+        return theaterDefaultSeatLayout();
+    }
+    if (!is_string($seatLayout)) {
+        throw new InvalidArgumentException('Seat layout must be configured as text.');
+    }
+    if (trim($seatLayout) === '') {
+        throw new InvalidArgumentException('Enter the actual seat layout for this show.');
+    }
+
+    $rows = [];
+    $seenRows = [];
+    $capacity = 0;
+    foreach (explode(',', $seatLayout) as $rowDefinition) {
+        $rowDefinition = trim($rowDefinition);
+        if (!preg_match('/\A([A-Z]):([1-9]|1[0-9]|2[0-4]):(standard|vip)\z/i', $rowDefinition, $matches)) {
+            throw new InvalidArgumentException('Use seat layout rows like A:12:standard,D:10:vip.');
+        }
+        $row = strtoupper($matches[1]);
+        $count = (int)$matches[2];
+        $isVip = strtolower($matches[3]) === 'vip';
+        if (isset($seenRows[$row])) {
+            throw new InvalidArgumentException('Each seat row can appear only once.');
+        }
+        $seenRows[$row] = true;
+        $capacity += $count;
+        if ($capacity > 96) {
+            throw new InvalidArgumentException('A show layout cannot exceed 96 seats.');
+        }
+        $rows[] = [
+            'label' => $isVip ? 'VIP' : 'Std',
+            'row' => $row,
+            'seats' => $count,
+            'is_vip' => $isVip,
+        ];
+    }
+    if (!$rows) {
+        throw new InvalidArgumentException('Configure at least one seat row.');
+    }
+    return $rows;
+}
+
+function theaterFormatSeatLayout($seatLayout) {
+    $rows = is_array($seatLayout) ? $seatLayout : theaterParseSeatLayout($seatLayout);
+    $definitions = [];
+    foreach ($rows as $row) {
+        $definitions[] = $row['row'] . ':' . (int)$row['seats'] . ':' . ($row['is_vip'] ? 'vip' : 'standard');
+    }
+    return implode(',', $definitions);
+}
+
+function theaterSeatLayoutCapacity($seatLayout) {
+    $rows = is_array($seatLayout) ? $seatLayout : theaterParseSeatLayout($seatLayout);
+    return array_sum(array_map(static function ($row) {
+        return (int)$row['seats'];
+    }, $rows));
+}
+
+function theaterGetMovieScreeningSchedule($conn, $movieId, $startDate) {
+    if (!is_string($startDate) || trim($startDate) === '' || !theaterIsValidReleaseDate($startDate)) {
         throw new InvalidArgumentException('A valid screening start date is required.');
     }
 
-    $dates = [];
-    for ($offset = 0; $offset < max(1, (int)$days); $offset++) {
-        $dates[] = $date->modify('+' . $offset . ' days');
+    $window = theaterGetRollingBookingWindow();
+    $windowStart = $window['start'];
+    $windowEnd = $window['end'];
+    $movieId = (int)$movieId;
+    $schedule = [];
+    $stmt = $conn->prepare("SELECT show_id, DATE_FORMAT(show_time, '%h:%i %p') AS show_time, show_date,
+            ticket_price, screen_name, seat_layout, advance_booking_enabled,
+            booking_open_date, booking_close_date
+        FROM shows
+        WHERE movie_id = ? AND show_date BETWEEN ? AND ?
+          AND LOWER(TRIM(COALESCE(status, ''))) IN ('active', 'scheduled')
+        ORDER BY show_date ASC, show_time ASC");
+    if (!$stmt) {
+        throw new RuntimeException('Unable to load published screening dates.');
     }
-    return $dates;
+    $stmt->bind_param('iss', $movieId, $windowStart, $windowEnd);
+    $stmt->execute();
+    $result = $stmt->get_result();
+    while ($show = $result->fetch_assoc()) {
+        if (!theaterShowIsWithinBookingWindow(
+            $show['show_date'],
+            $show['advance_booking_enabled'],
+            $show['booking_open_date'],
+            $show['booking_close_date']
+        )) {
+            continue;
+        }
+        $showTime = trim((string)$show['show_time']);
+        $price = (float)$show['ticket_price'];
+        $screenName = trim((string)($show['screen_name'] ?? ''));
+        if (!theaterIsValidShowtime($showTime) || $price <= 0
+            || $screenName === '' || trim((string)($show['seat_layout'] ?? '')) === '') {
+            continue;
+        }
+        try {
+            $seatLayout = theaterParseSeatLayout($show['seat_layout']);
+        } catch (InvalidArgumentException $exception) {
+            error_log('Ignoring show with invalid seat layout, show id ' . (int)$show['show_id'] . ': ' . $exception->getMessage());
+            continue;
+        }
+        $date = (string)$show['show_date'];
+        $schedule[$date][$showTime] = [
+            'price' => $price,
+            'screen_name' => $screenName,
+            'seat_layout' => $seatLayout,
+        ];
+    }
+    $stmt->close();
+    return $schedule;
+}
+
+function theaterGetNextAdvanceScreeningDate($conn, $movieId) {
+    $window = theaterGetRollingBookingWindow();
+    $windowEnd = $window['end'];
+    $windowStart = $window['start'];
+    $stmt = $conn->prepare("SELECT show_date, booking_open_date
+        FROM shows
+        WHERE movie_id = ? AND show_date > ?
+          AND advance_booking_enabled = 1
+          AND LOWER(TRIM(COALESCE(status, ''))) IN ('active', 'scheduled')
+          AND (booking_open_date IS NULL OR booking_open_date <= show_date)
+          AND (booking_close_date IS NULL OR booking_close_date >= ?)
+          AND ticket_price > 0
+        ORDER BY show_date, show_time
+        LIMIT 1");
+    if (!$stmt) {
+        throw new RuntimeException('Unable to check upcoming advance screenings.');
+    }
+    $movieId = (int)$movieId;
+    $stmt->bind_param('iss', $movieId, $windowEnd, $windowStart);
+    $stmt->execute();
+    $show = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    return $show ?: null;
 }
 
 function theaterGetScreeningSeatCounts($conn, $movieId, $showDate) {
-    $stmt = $conn->prepare("SELECT show_time, seat_number FROM bookings
+    $availability = theaterGetSeatStatesForShowDate($conn, (int)$movieId, (string)$showDate);
+    $seatsByTime = [];
+    foreach ($availability as $state => $stateSeatsByTime) {
+        foreach ($stateSeatsByTime as $time => $seats) {
+            foreach (array_keys($seats) as $seat) {
+                $seatsByTime[$time][$seat] = true;
+            }
+        }
+    }
+    $counts = [];
+    foreach ($seatsByTime as $time => $seats) {
+        $counts[$time] = count($seats);
+    }
+    return $counts;
+}
+
+function theaterGetSeatStatesForShowDate($conn, $movieId, $showDate) {
+    theaterExpirePendingBookings($conn, (int)$movieId);
+    $stmt = $conn->prepare("SELECT show_time, seat_number, payment_status FROM bookings
         WHERE movie_id = ? AND COALESCE(show_date, DATE(booking_date)) = ?
-          AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled')
-          AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')");
+          AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled', 'expired')
+          AND LOWER(TRIM(COALESCE(payment_status, ''))) IN ('success', 'verified', 'pending')
+          AND (LOWER(TRIM(COALESCE(payment_status, ''))) <> 'pending'
+               OR booking_date > DATE_SUB(NOW(), INTERVAL 15 MINUTE))");
     if (!$stmt) {
         throw new RuntimeException('Unable to check screening seat availability.');
     }
@@ -144,23 +312,33 @@ function theaterGetScreeningSeatCounts($conn, $movieId, $showDate) {
     $stmt->bind_param('is', $movieId, $showDate);
     $stmt->execute();
     $result = $stmt->get_result();
-    $seatsByTime = [];
+    $seatsByState = ['booked' => [], 'reserved' => []];
     while ($booking = $result->fetch_assoc()) {
-        $timeKey = strtolower(trim((string)$booking['show_time']));
+        $timeKey = strtolower(theaterFormatShowtime($booking['show_time']));
+        $state = strtolower(trim((string)$booking['payment_status'])) === 'pending' ? 'reserved' : 'booked';
         foreach (explode(',', (string)$booking['seat_number']) as $seat) {
             $seat = trim($seat);
             if ($timeKey !== '' && $seat !== '') {
-                $seatsByTime[$timeKey][$seat] = true;
+                $seatsByState[$state][$timeKey][$seat] = true;
             }
         }
     }
     $stmt->close();
+    return $seatsByState;
+}
 
-    $counts = [];
-    foreach ($seatsByTime as $time => $seats) {
-        $counts[$time] = count($seats);
-    }
-    return $counts;
+function theaterGetSeatStatesForShow($conn, $movieId, $showDate, $showTime) {
+    $seatStates = theaterGetSeatStatesForShowDate($conn, $movieId, $showDate);
+    $timeKey = strtolower(theaterFormatShowtime($showTime));
+    return [
+        'booked' => array_keys($seatStates['booked'][$timeKey] ?? []),
+        'reserved' => array_keys($seatStates['reserved'][$timeKey] ?? []),
+    ];
+}
+
+function theaterGetBookedSeatsForShow($conn, $movieId, $showDate, $showTime) {
+    $seatStates = theaterGetSeatStatesForShow($conn, $movieId, $showDate, $showTime);
+    return array_values(array_unique(array_merge($seatStates['booked'], $seatStates['reserved'])));
 }
 
 function theaterMovieIsUpcoming($movie, $today) {
@@ -176,8 +354,13 @@ function theaterMovieIsUpcoming($movie, $today) {
 function theaterMovieIsArchived($movie, $today) {
     $release_date = trim((string)($movie['release_date'] ?? ''));
     $status = strtolower(trim((string)($movie['status'] ?? '')));
-    return in_array($status, ['past', 'previous', 'previous_movie', 'archived', 'expired'], true)
-        || ($release_date !== '' && $release_date < $today);
+    if (in_array($status, ['past', 'previous', 'previous_movie', 'archived', 'expired'], true)) {
+        return true;
+    }
+    if (in_array($status, ['now_showing', 'now showing', 'active'], true)) {
+        return false;
+    }
+    return $release_date !== '' && $release_date < $today;
 }
 
 function theaterMoviePosterUrl($movie) {
@@ -380,8 +563,11 @@ function theaterCreateUserNotification($conn, $userId, $message, $type) {
     return true;
 }
 
-function theaterLockScreeningSeats($conn, $movieId, $showDate, $showTime, $requestedSeats) {
+function theaterLockScreeningSeats($conn, $movieId, $showDate, $showTime, $requestedSeats, $excludeBookingId = null) {
     $movieId = (int)$movieId;
+    if ($excludeBookingId === null && !theaterShowIsWithinBookingWindow($showDate, true)) {
+        return ['exists' => false, 'conflicts' => []];
+    }
     $movieLock = $conn->prepare('SELECT id FROM movies WHERE id = ? FOR UPDATE');
     if (!$movieLock) {
         throw new RuntimeException('Unable to lock the selected movie screening.');
@@ -394,27 +580,94 @@ function theaterLockScreeningSeats($conn, $movieId, $showDate, $showTime, $reque
         return ['exists' => false, 'conflicts' => []];
     }
 
-    $bookings = $conn->prepare("SELECT seat_number FROM bookings
-        WHERE movie_id = ? AND COALESCE(show_date, DATE(booking_date)) = ? AND show_time = ?
-          AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled')
-          AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('cancelled', 'canceled', 'refund', 'refunded')
+    $showStmt = $conn->prepare("SELECT show_id, show_date, advance_booking_enabled, booking_open_date, booking_close_date FROM shows
+        WHERE movie_id = ? AND show_date = ?
+          AND TIME_FORMAT(show_time, '%l:%i %p') = ?
+          AND LOWER(TRIM(COALESCE(status, ''))) IN ('active', 'scheduled')
+        LIMIT 1 FOR UPDATE");
+    if (!$showStmt) {
+        throw new RuntimeException('Unable to lock the selected showtime.');
+    }
+    $formattedShowTime = theaterFormatShowtime($showTime);
+    $showStmt->bind_param('iss', $movieId, $showDate, $formattedShowTime);
+    $showStmt->execute();
+    $lockedShow = $showStmt->get_result()->fetch_assoc();
+    $showStmt->close();
+    $showId = (int)($lockedShow['show_id'] ?? 0);
+    if ($showId < 1) {
+        return ['exists' => false, 'conflicts' => []];
+    }
+    if ($excludeBookingId === null && !theaterShowIsWithinBookingWindow(
+            $lockedShow['show_date'],
+            $lockedShow['advance_booking_enabled'],
+            $lockedShow['booking_open_date'],
+            $lockedShow['booking_close_date']
+        )) {
+        return ['exists' => false, 'conflicts' => []];
+    }
+
+    theaterExpirePendingBookings($conn, $movieId);
+    $excludeSql = $excludeBookingId === null ? '' : ' AND id <> ?';
+    $bookings = $conn->prepare("SELECT id, show_time, seat_number FROM bookings
+        WHERE movie_id = ? AND COALESCE(show_date, DATE(booking_date)) = ?
+          AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled', 'expired', 'completed')
+          AND LOWER(TRIM(COALESCE(payment_status, ''))) IN ('success', 'verified', 'pending')
+          AND (LOWER(TRIM(COALESCE(payment_status, ''))) <> 'pending'
+               OR booking_date > DATE_SUB(NOW(), INTERVAL 15 MINUTE))" . $excludeSql . "
         FOR UPDATE");
     if (!$bookings) {
         throw new RuntimeException('Unable to check current screening availability.');
     }
-    $bookings->bind_param('iss', $movieId, $showDate, $showTime);
+    if ($excludeBookingId === null) {
+        $bookings->bind_param('is', $movieId, $showDate);
+    } else {
+        $excludeBookingId = (int)$excludeBookingId;
+        $bookings->bind_param('isi', $movieId, $showDate, $excludeBookingId);
+    }
     $bookings->execute();
     $result = $bookings->get_result();
     $bookedSeats = [];
+    $reservation = $conn->prepare('INSERT IGNORE INTO booking_seat_reservations (show_id, booking_id, seat_number) VALUES (?, ?, ?)');
+    if (!$reservation) {
+        throw new RuntimeException('Unable to prepare the existing seat reservation.');
+    }
     while ($row = $result->fetch_assoc()) {
+        if (strtolower(theaterFormatShowtime($row['show_time'])) !== strtolower(theaterFormatShowtime($showTime))) {
+            continue;
+        }
         foreach (explode(',', (string)$row['seat_number']) as $seat) {
             $seat = trim($seat);
             if ($seat !== '') {
                 $bookedSeats[$seat] = true;
+                $existingBookingId = (int)$row['id'];
+                $reservation->bind_param('iis', $showId, $existingBookingId, $seat);
+                $reservation->execute();
             }
         }
     }
+    $reservation->close();
     $bookings->close();
+
+    $reservationSql = 'SELECT seat_number FROM booking_seat_reservations WHERE show_id = ?';
+    if ($excludeBookingId !== null) {
+        $reservationSql .= ' AND booking_id <> ?';
+    }
+    $reservationSql .= ' FOR UPDATE';
+    $reservations = $conn->prepare($reservationSql);
+    if (!$reservations) {
+        throw new RuntimeException('Unable to check unique seat reservations.');
+    }
+    if ($excludeBookingId === null) {
+        $reservations->bind_param('i', $showId);
+    } else {
+        $reservations->bind_param('ii', $showId, $excludeBookingId);
+    }
+    $reservations->execute();
+    $reservationResult = $reservations->get_result();
+    while ($reservation = $reservationResult->fetch_assoc()) {
+        $bookedSeats[trim((string)$reservation['seat_number'])] = true;
+    }
+    $reservations->close();
 
     $conflicts = [];
     foreach ($requestedSeats as $seat) {
@@ -423,7 +676,109 @@ function theaterLockScreeningSeats($conn, $movieId, $showDate, $showTime, $reque
             $conflicts[] = $seat;
         }
     }
-    return ['exists' => true, 'conflicts' => $conflicts];
+    return ['exists' => true, 'show_id' => $showId, 'conflicts' => $conflicts];
+}
+
+function theaterReserveBookingSeats($conn, $showId, $bookingId, $seats) {
+    $showId = (int)$showId;
+    $bookingId = (int)$bookingId;
+    if ($showId < 1 || $bookingId < 1 || !$seats) {
+        throw new InvalidArgumentException('A showtime, booking, and seat selection are required.');
+    }
+
+    $stmt = $conn->prepare('INSERT INTO booking_seat_reservations (show_id, booking_id, seat_number) VALUES (?, ?, ?)');
+    if (!$stmt) {
+        throw new RuntimeException('Unable to prepare the seat reservation.');
+    }
+    try {
+        foreach ($seats as $seat) {
+            $seat = trim((string)$seat);
+            $stmt->bind_param('iis', $showId, $bookingId, $seat);
+            $stmt->execute();
+        }
+    } catch (mysqli_sql_exception $exception) {
+        if ((int)$exception->getCode() === 1062) {
+            throw new DomainException('One or more selected seats have just been booked. Please choose other seats.');
+        }
+        throw $exception;
+    } finally {
+        $stmt->close();
+    }
+}
+
+function theaterReleaseBookingSeatReservations($conn, $bookingId = null) {
+    if ($bookingId === null) {
+        $conn->query("DELETE reservation FROM booking_seat_reservations reservation
+            JOIN bookings booking ON booking.id = reservation.booking_id
+            WHERE LOWER(TRIM(COALESCE(booking.status, ''))) IN ('cancelled', 'canceled', 'expired')
+               OR LOWER(TRIM(COALESCE(booking.payment_status, ''))) IN ('failed', 'cancelled', 'canceled', 'refund', 'refunded', 'expired')");
+        return;
+    }
+
+    $bookingId = (int)$bookingId;
+    $stmt = $conn->prepare('DELETE FROM booking_seat_reservations WHERE booking_id = ?');
+    if (!$stmt) {
+        throw new RuntimeException('Unable to release unavailable seats.');
+    }
+    $stmt->bind_param('i', $bookingId);
+    $stmt->execute();
+    $stmt->close();
+}
+
+function theaterExpirePendingBookings($conn, $movieId = null) {
+    if ($movieId === null) {
+        $stmt = $conn->prepare("UPDATE bookings SET status = 'Expired'
+            WHERE LOWER(TRIM(COALESCE(status, ''))) IN ('active', 'pending')
+              AND LOWER(TRIM(COALESCE(payment_status, ''))) = 'pending'
+              AND booking_date <= DATE_SUB(NOW(), INTERVAL 15 MINUTE)");
+    } else {
+        $stmt = $conn->prepare("UPDATE bookings SET status = 'Expired'
+            WHERE movie_id = ?
+              AND LOWER(TRIM(COALESCE(status, ''))) IN ('active', 'pending')
+              AND LOWER(TRIM(COALESCE(payment_status, ''))) = 'pending'
+              AND booking_date <= DATE_SUB(NOW(), INTERVAL 15 MINUTE)");
+        $movieId = (int)$movieId;
+        $stmt->bind_param('i', $movieId);
+    }
+    $stmt->execute();
+    $stmt->close();
+    theaterReleaseBookingSeatReservations($conn);
+}
+
+function theaterParseSeatSelection($rawSeats, $seatLayout = null) {
+    if (!is_string($rawSeats) || trim($rawSeats) === '') {
+        return null;
+    }
+
+    try {
+        $layout = is_array($seatLayout) ? $seatLayout : theaterParseSeatLayout($seatLayout);
+    } catch (InvalidArgumentException $exception) {
+        return null;
+    }
+    $allowedSeats = [];
+    foreach ($layout as $row) {
+        if (!isset($row['row'], $row['seats'])) {
+            return null;
+        }
+        for ($number = 1; $number <= (int)$row['seats']; $number++) {
+            $allowedSeats[$row['row'] . $number] = true;
+        }
+    }
+
+    $seats = array_map('trim', explode(',', $rawSeats));
+    if (count($seats) > count($allowedSeats)) {
+        return null;
+    }
+
+    $seen = [];
+    foreach ($seats as $seat) {
+        if (!isset($allowedSeats[$seat]) || isset($seen[$seat])) {
+            return null;
+        }
+        $seen[$seat] = true;
+    }
+
+    return $seats;
 }
 
 function theaterRatingStarsHtml($rating) {
@@ -481,6 +836,46 @@ function theaterIsValidReleaseDate($date) {
     return $parsed !== false
         && $parsed->format('Y-m-d') === $date
         && ($errors === false || ($errors['warning_count'] === 0 && $errors['error_count'] === 0));
+}
+
+function theaterGetRollingBookingWindow($now = null) {
+    $timezone = new DateTimeZone('Asia/Kathmandu');
+    $now = $now instanceof DateTimeImmutable ? $now->setTimezone($timezone) : new DateTimeImmutable('now', $timezone);
+    $today = $now->format('Y-m-d');
+    return [
+        'start' => $today,
+        'end' => $now->modify('+6 days')->format('Y-m-d'),
+    ];
+}
+
+function theaterShowIsWithinBookingWindow($showDate, $advanceBookingEnabled, $bookingOpenDate = null, $bookingCloseDate = null, $now = null) {
+    $timezone = new DateTimeZone('Asia/Kathmandu');
+    $now = $now instanceof DateTimeImmutable ? $now->setTimezone($timezone) : new DateTimeImmutable('now', $timezone);
+    $window = theaterGetRollingBookingWindow($now);
+    $showDate = (string)$showDate;
+    if ($showDate === '' || !theaterIsValidReleaseDate($showDate)
+        || $showDate < $window['start'] || $showDate > $window['end']
+        || ($showDate > $window['start'] && !(bool)$advanceBookingEnabled)) {
+        return false;
+    }
+
+    $bookingToday = $window['start'];
+    if ($bookingOpenDate !== null && $bookingOpenDate !== '') {
+        if (!theaterIsValidReleaseDate($bookingOpenDate)
+            || $bookingOpenDate > $showDate
+            || $bookingToday < $bookingOpenDate) {
+            return false;
+        }
+    }
+    if ($bookingCloseDate !== null && $bookingCloseDate !== '') {
+        if (!theaterIsValidReleaseDate($bookingCloseDate)
+            || $bookingCloseDate > $showDate
+            || $bookingToday > $bookingCloseDate
+            || ($bookingOpenDate !== null && $bookingOpenDate !== '' && $bookingOpenDate > $bookingCloseDate)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 function theaterRequireActiveUser($conn) {
@@ -800,6 +1195,12 @@ if (!columnExists($conn, 'movies', 'poster_url')) {
 if (!columnExists($conn, 'movies', 'description')) {
     $conn->query("ALTER TABLE movies ADD COLUMN description TEXT DEFAULT NULL");
 }
+if (!columnExists($conn, 'movies', 'director')) {
+    $conn->query("ALTER TABLE movies ADD COLUMN director VARCHAR(150) DEFAULT NULL");
+}
+if (!columnExists($conn, 'movies', 'cast_members')) {
+    $conn->query("ALTER TABLE movies ADD COLUMN cast_members TEXT DEFAULT NULL");
+}
 if (!columnExists($conn, 'movies', 'rating')) {
     $conn->query("ALTER TABLE movies ADD COLUMN rating DECIMAL(3,1) DEFAULT 4.5");
 }
@@ -904,6 +1305,34 @@ $conn->query("UPDATE movies SET trailer_url = NULL
     WHERE LEFT(trailer_url, LENGTH('https://www.youtube.com/results?search_query='))
         = 'https://www.youtube.com/results?search_query='");
 
+$conn->query("CREATE TABLE IF NOT EXISTS shows (
+    show_id INT AUTO_INCREMENT PRIMARY KEY,
+    movie_id INT NOT NULL,
+    screen_name VARCHAR(100) DEFAULT '4K Laser & Dolby Atmos',
+    show_date DATE NOT NULL,
+    show_time TIME NOT NULL,
+    ticket_price DECIMAL(10,2) NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'Active',
+    UNIQUE KEY uq_shows_movie_date_time (movie_id, show_date, show_time),
+    INDEX idx_shows_movie_date_status (movie_id, show_date, status),
+    CONSTRAINT fk_movie_show FOREIGN KEY (movie_id) REFERENCES movies(id) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+if (!columnExists($conn, 'shows', 'screen_name')) {
+    $conn->query("ALTER TABLE shows ADD COLUMN screen_name VARCHAR(100) DEFAULT 'Screen 1'");
+}
+if (!columnExists($conn, 'shows', 'seat_layout')) {
+    $conn->query("ALTER TABLE shows ADD COLUMN seat_layout TEXT DEFAULT NULL");
+}
+if (!columnExists($conn, 'shows', 'advance_booking_enabled')) {
+    $conn->query("ALTER TABLE shows ADD COLUMN advance_booking_enabled TINYINT(1) NOT NULL DEFAULT 1");
+}
+if (!columnExists($conn, 'shows', 'booking_open_date')) {
+    $conn->query("ALTER TABLE shows ADD COLUMN booking_open_date DATE DEFAULT NULL");
+}
+if (!columnExists($conn, 'shows', 'booking_close_date')) {
+    $conn->query("ALTER TABLE shows ADD COLUMN booking_close_date DATE DEFAULT NULL");
+}
+
 // Bookings table
 $conn->query("CREATE TABLE IF NOT EXISTS bookings (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -970,7 +1399,41 @@ if (!columnExists($conn, 'bookings', 'payment_screenshot')) {
 if (!columnExists($conn, 'bookings', 'show_date')) {
     $conn->query("ALTER TABLE bookings ADD COLUMN show_date DATE DEFAULT NULL");
 }
+if (!columnExists($conn, 'bookings', 'seat_number')) {
+    $conn->query("ALTER TABLE bookings ADD COLUMN seat_number VARCHAR(2000) DEFAULT NULL");
+}
 $conn->query("UPDATE bookings SET show_date = DATE(booking_date) WHERE show_date IS NULL");
+if (!columnExists($conn, 'bookings', 'cancelled_at')) {
+    $conn->query("ALTER TABLE bookings ADD COLUMN cancelled_at DATETIME NULL");
+}
+if (!columnExists($conn, 'bookings', 'archived_at')) {
+    $conn->query("ALTER TABLE bookings ADD COLUMN archived_at DATETIME NULL");
+}
+$conn->query("CREATE TABLE IF NOT EXISTS booking_archive LIKE bookings");
+foreach (['payment_screenshot' => 'VARCHAR(500) DEFAULT NULL', 'show_date' => 'DATE DEFAULT NULL', 'cancelled_at' => 'DATETIME NULL', 'archived_at' => 'DATETIME NULL'] as $archive_column => $archive_definition) {
+    if (!columnExists($conn, 'booking_archive', $archive_column)) {
+        $conn->query("ALTER TABLE booking_archive ADD COLUMN {$archive_column} {$archive_definition}");
+    }
+}
+foreach (['bookings', 'booking_archive'] as $booking_table) {
+    $seatLength = $conn->query("SELECT CHARACTER_MAXIMUM_LENGTH
+        FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{$booking_table}' AND COLUMN_NAME = 'seat_number'")
+        ->fetch_assoc();
+    if ($seatLength && (int)$seatLength['CHARACTER_MAXIMUM_LENGTH'] < 2000) {
+        $conn->query("ALTER TABLE {$booking_table} MODIFY seat_number VARCHAR(2000) DEFAULT NULL");
+    }
+}
+$conn->query("CREATE TABLE IF NOT EXISTS booking_seat_reservations (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    show_id INT NOT NULL,
+    booking_id INT NOT NULL,
+    seat_number VARCHAR(10) NOT NULL,
+    UNIQUE KEY uq_show_seat (show_id, seat_number),
+    INDEX idx_booking_seat_reservations_booking (booking_id),
+    CONSTRAINT fk_booking_seat_reservations_show FOREIGN KEY (show_id) REFERENCES shows(show_id) ON DELETE CASCADE,
+    CONSTRAINT fk_booking_seat_reservations_booking FOREIGN KEY (booking_id) REFERENCES bookings(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 
 // Ensure default rich sample movies exist if database is fresh
 $check_movies = $conn->query("SELECT COUNT(*) as cnt FROM movies");

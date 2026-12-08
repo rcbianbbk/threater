@@ -71,7 +71,12 @@ try {
 
     $conn->begin_transaction();
     $migration_transaction_started = true;
-    $conn->query("INSERT IGNORE INTO booking_archive SELECT * FROM bookings WHERE archived_at IS NOT NULL");
+    $conn->query("INSERT IGNORE INTO booking_archive
+        (id, user_id, movie_id, seat_number, status, show_time, total_amount, payment_method, payment_status,
+         transaction_id, ticket_code, booking_date, payment_screenshot, show_date, cancelled_at, archived_at)
+        SELECT id, user_id, movie_id, seat_number, status, show_time, total_amount, payment_method, payment_status,
+               transaction_id, ticket_code, booking_date, payment_screenshot, show_date, cancelled_at, archived_at
+        FROM bookings WHERE archived_at IS NOT NULL");
     $conn->query("DELETE FROM bookings WHERE archived_at IS NOT NULL");
     $conn->commit();
     $migration_transaction_started = false;
@@ -103,7 +108,12 @@ try {
           $conn->begin_transaction();
           $migration_transaction_started = true;
           $expire_stmt = $conn->prepare("UPDATE bookings SET status = 'Expired', archived_at = NOW() WHERE id = ?");
-          $archive_expired_stmt = $conn->prepare("INSERT IGNORE INTO booking_archive SELECT * FROM bookings WHERE id = ?");
+          $archive_expired_stmt = $conn->prepare("INSERT IGNORE INTO booking_archive
+              (id, user_id, movie_id, seat_number, status, show_time, total_amount, payment_method, payment_status,
+               transaction_id, ticket_code, booking_date, payment_screenshot, show_date, cancelled_at, archived_at)
+              SELECT id, user_id, movie_id, seat_number, status, show_time, total_amount, payment_method, payment_status,
+                     transaction_id, ticket_code, booking_date, payment_screenshot, show_date, cancelled_at, archived_at
+              FROM bookings WHERE id = ?");
           $delete_expired_stmt = $conn->prepare("DELETE FROM bookings WHERE id = ?");
           foreach ($expired_booking_ids as $expired_booking_id) {
               $expire_stmt->bind_param('i', $expired_booking_id);
@@ -457,6 +467,9 @@ if (isset($_POST['add_movie']) || isset($_POST['edit_movie'])) {
     $movie_id = $is_edit ? filter_var($_POST['movie_id'] ?? null, FILTER_VALIDATE_INT) : 1;
     $title = trim((string)($_POST['title'] ?? ''));
     $genre = trim((string)($_POST['genre'] ?? ''));
+    $language = trim((string)($_POST['language'] ?? ''));
+    $director = trim((string)($_POST['director'] ?? ''));
+    $cast_members = trim((string)($_POST['cast_members'] ?? ''));
     $duration = filter_var($_POST['duration'] ?? null, FILTER_VALIDATE_INT);
     $price = filter_var($_POST['price'] ?? null, FILTER_VALIDATE_FLOAT);
     $rating = filter_var($_POST['rating'] ?? null, FILTER_VALIDATE_FLOAT);
@@ -472,12 +485,14 @@ if (isset($_POST['add_movie']) || isset($_POST['edit_movie'])) {
     $status = trim((string)($_POST['status'] ?? ''));
 
     if ($movie_id === false || $movie_id < 1 || $title === '' || strlen($title) > 200
-        || $genre === '' || strlen($genre) > 100 || $duration === false || $duration < 1
+        || $genre === '' || strlen($genre) > 100 || strlen($language) > 50
+        || strlen($director) > 150 || strlen($cast_members) > 5000
+        || $duration === false || $duration < 1
         || $price === false || $price < 0 || $rating === false || $rating < 0 || $rating > 5
         || !theaterIsValidReleaseDate($release_date) || !theaterIsValidReleaseDate($preorder_start_date)
         || !in_array($status, ['now_showing', 'coming_soon'], true)
         || ($trailer_url !== '' && !theaterYouTubeVideoId($trailer_url)) || strlen($poster_image) > 500
-        || strlen($description) > 65535 || $show_times === '' || strlen($show_times) > 255) {
+        || strlen($description) > 65535 || strlen($show_times) > 255) {
         $err = 'Enter valid movie details and a direct YouTube trailer URL.';
     } else {
         try {
@@ -500,11 +515,11 @@ if (isset($_POST['add_movie']) || isset($_POST['edit_movie'])) {
                 }
 
                 if ($is_edit) {
-                    $stmt = $conn->prepare("UPDATE movies SET title=?, genre=?, duration=?, price=?, release_date=?, preorder_start_date=?, poster_image=?, poster_url=?, description=?, rating=?, trailer_url=?, show_times=?, status=? WHERE id=?");
-                    $stmt->bind_param("ssidsssssdsssi", $title, $genre, $duration, $price, $release_date, $preorder_start_date, $poster_image, $poster_url, $description, $rating, $trailer_url, $show_times, $status, $movie_id);
+                    $stmt = $conn->prepare("UPDATE movies SET title=?, genre=?, language=?, duration=?, price=?, release_date=?, preorder_start_date=?, poster_image=?, poster_url=?, description=?, director=?, cast_members=?, rating=?, trailer_url=?, show_times=?, status=? WHERE id=?");
+                    $stmt->bind_param("sssidsssssssdsssi", $title, $genre, $language, $duration, $price, $release_date, $preorder_start_date, $poster_image, $poster_url, $description, $director, $cast_members, $rating, $trailer_url, $show_times, $status, $movie_id);
                 } else {
-                    $stmt = $conn->prepare("INSERT INTO movies (title, genre, duration, price, release_date, preorder_start_date, poster_image, poster_url, description, rating, trailer_url, show_times, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-                    $stmt->bind_param("ssidsssssdsss", $title, $genre, $duration, $price, $release_date, $preorder_start_date, $poster_image, $poster_url, $description, $rating, $trailer_url, $show_times, $status);
+                    $stmt = $conn->prepare("INSERT INTO movies (title, genre, language, duration, price, release_date, preorder_start_date, poster_image, poster_url, description, director, cast_members, rating, trailer_url, show_times, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                    $stmt->bind_param("sssidsssssssdsss", $title, $genre, $language, $duration, $price, $release_date, $preorder_start_date, $poster_image, $poster_url, $description, $director, $cast_members, $rating, $trailer_url, $show_times, $status);
                 }
                 if ($stmt->execute()) {
                     $msg = $is_edit ? "Movie updated successfully!" : "Movie added successfully!";
@@ -544,7 +559,7 @@ if (isset($_POST['update_payment_status'])) {
     $payment_status = trim((string)($_POST['payment_status'] ?? ''));
     $booking_status = strtolower(trim((string)($_POST['booking_status'] ?? 'active')));
     $booking_id = filter_var($_POST['booking_id'] ?? null, FILTER_VALIDATE_INT);
-    if (!in_array($payment_status, ['Success', 'Verified', 'Pending', 'Refunded'], true)
+    if (!in_array($payment_status, ['Success', 'Verified', 'Pending', 'Failed', 'Refunded'], true)
         || !in_array($booking_status, ['active', 'cancelled'], true)
         || $booking_id === false || $booking_id < 1) {
         redirectAdminWithFlash('bookingsTab', 'error', 'Choose a valid booking and status.');
@@ -569,7 +584,12 @@ if (isset($_POST['update_payment_status'])) {
                 cancelled_at = COALESCE(cancelled_at, NOW()), archived_at = NOW() WHERE id = ?");
             $cancel_stmt->bind_param('si', $payment_status, $booking_id);
             $cancel_stmt->execute();
-            $archive_stmt = $conn->prepare("INSERT INTO booking_archive SELECT * FROM bookings WHERE id = ?");
+            $archive_stmt = $conn->prepare("INSERT INTO booking_archive
+                (id, user_id, movie_id, seat_number, status, show_time, total_amount, payment_method, payment_status,
+                 transaction_id, ticket_code, booking_date, payment_screenshot, show_date, cancelled_at, archived_at)
+                SELECT id, user_id, movie_id, seat_number, status, show_time, total_amount, payment_method, payment_status,
+                       transaction_id, ticket_code, booking_date, payment_screenshot, show_date, cancelled_at, archived_at
+                FROM bookings WHERE id = ?");
             $archive_stmt->bind_param('i', $booking_id);
             $archive_stmt->execute();
             $remove_stmt = $conn->prepare("DELETE FROM bookings WHERE id = ?");
@@ -599,26 +619,109 @@ if (isset($_POST['update_payment_status'])) {
         redirectAdminWithFlash('archiveTab', 'success', 'Ticket cancelled, seats released and moved to the Archive Box.');
     }
 
-    $currentBookingStmt = $conn->prepare('SELECT user_id, movie_id, show_date, show_time, payment_status FROM bookings WHERE id = ? LIMIT 1');
-    $currentBookingStmt->bind_param('i', $booking_id);
-    $currentBookingStmt->execute();
-    $currentBooking = $currentBookingStmt->get_result()->fetch_assoc();
-    $currentBookingStmt->close();
-    if (!$currentBooking) {
+    $initialBookingStmt = $conn->prepare('SELECT movie_id, show_date, show_time, seat_number FROM bookings WHERE id = ? LIMIT 1');
+    $initialBookingStmt->bind_param('i', $booking_id);
+    $initialBookingStmt->execute();
+    $initialBooking = $initialBookingStmt->get_result()->fetch_assoc();
+    $initialBookingStmt->close();
+    if (!$initialBooking) {
         redirectAdminWithFlash('bookingsTab', 'error', 'That booking no longer exists.');
     }
-    $stmt = $conn->prepare("UPDATE bookings SET status = 'Active', payment_status = ?, archived_at = NULL, cancelled_at = NULL WHERE id = ?");
-    $stmt->bind_param("si", $payment_status, $booking_id);
-    $stmt->execute();
-    if (strcasecmp((string)$currentBooking['payment_status'], $payment_status) !== 0) {
-        $movieTitleStmt = $conn->prepare('SELECT title FROM movies WHERE id = ?');
-        $movieTitleStmt->bind_param('i', $currentBooking['movie_id']);
-        $movieTitleStmt->execute();
-        $movieTitle = (string)($movieTitleStmt->get_result()->fetch_assoc()['title'] ?? 'your movie');
-        $notification = 'Payment status for booking #' . $booking_id . ' (' . $movieTitle . ') on '
-            . (string)($currentBooking['show_date'] ?? '') . ' at ' . (string)($currentBooking['show_time'] ?? '')
-            . ' changed to ' . $payment_status . '.';
-        theaterCreateUserNotification($conn, (int)$currentBooking['user_id'], $notification, 'payment_status');
+
+    $transaction_started = false;
+    try {
+        $conn->begin_transaction();
+        $transaction_started = true;
+        $requestedSeats = theaterParseSeatSelection((string)$initialBooking['seat_number']);
+        if ($requestedSeats === null) {
+            throw new DomainException('The booking has invalid seat data and cannot be verified.');
+        }
+        $availability = theaterLockScreeningSeats(
+            $conn,
+            (int)$initialBooking['movie_id'],
+            (string)$initialBooking['show_date'],
+            (string)$initialBooking['show_time'],
+            $requestedSeats,
+            $booking_id
+        );
+        if (!$availability['exists']) {
+            throw new DomainException('The movie for this booking no longer exists.');
+        }
+
+        $currentBookingStmt = $conn->prepare("SELECT user_id, movie_id, show_date, show_time, seat_number, payment_status, status,
+                booking_date <= DATE_SUB(NOW(), INTERVAL 15 MINUTE) AS hold_expired
+            FROM bookings WHERE id = ? FOR UPDATE");
+        $currentBookingStmt->bind_param('i', $booking_id);
+        $currentBookingStmt->execute();
+        $currentBooking = $currentBookingStmt->get_result()->fetch_assoc();
+        $currentBookingStmt->close();
+        if (!$currentBooking) {
+            throw new DomainException('That booking no longer exists.');
+        }
+        if ((int)$currentBooking['movie_id'] !== (int)$initialBooking['movie_id']
+            || (string)$currentBooking['show_date'] !== (string)$initialBooking['show_date']
+            || (string)$currentBooking['show_time'] !== (string)$initialBooking['show_time']) {
+            throw new DomainException('The booking changed. Reload the page before verifying payment.');
+        }
+
+        $currentPayment = strtolower(trim((string)$currentBooking['payment_status']));
+        $currentStatus = strtolower(trim((string)$currentBooking['status']));
+        if ($currentStatus === 'expired' && $currentPayment === 'pending') {
+            $conn->commit();
+            $transaction_started = false;
+            redirectAdminWithFlash('bookingsTab', 'error', 'The 15-minute pending hold expired. Ask the customer to make a new booking.');
+        }
+        if (in_array($currentStatus, ['cancelled', 'canceled', 'expired', 'completed'], true)
+            || in_array($currentPayment, ['failed', 'expired', 'cancelled', 'canceled', 'refund', 'refunded'], true)) {
+            throw new DomainException('Cancelled, failed, expired, or completed bookings cannot be reactivated.');
+        }
+        if ((int)$currentBooking['hold_expired'] === 1 && $currentPayment === 'pending') {
+            $expireStmt = $conn->prepare("UPDATE bookings SET status = 'Expired' WHERE id = ?");
+            $expireStmt->bind_param('i', $booking_id);
+            $expireStmt->execute();
+            $conn->commit();
+            $transaction_started = false;
+            redirectAdminWithFlash('bookingsTab', 'error', 'The 15-minute pending hold expired. Ask the customer to make a new booking.');
+        }
+        if ($availability['conflicts']) {
+            throw new DomainException('One or more seats conflict with another active booking.');
+        }
+        if ($payment_status === 'Pending' && in_array($currentPayment, ['success', 'verified'], true)) {
+            throw new DomainException('A verified payment cannot be changed back to Pending.');
+        }
+
+        $nextBookingStatus = $payment_status === 'Pending'
+            ? 'Pending'
+            : ($payment_status === 'Failed' ? 'Expired' : 'Active');
+        $stmt = $conn->prepare("UPDATE bookings SET status = ?, payment_status = ?, archived_at = NULL, cancelled_at = NULL WHERE id = ?");
+        $stmt->bind_param('ssi', $nextBookingStatus, $payment_status, $booking_id);
+        $stmt->execute();
+        if ($nextBookingStatus === 'Expired') {
+            theaterReleaseBookingSeatReservations($conn, $booking_id);
+        }
+        if (strcasecmp((string)$currentBooking['payment_status'], $payment_status) !== 0) {
+            $movieTitleStmt = $conn->prepare('SELECT title FROM movies WHERE id = ?');
+            $movieTitleStmt->bind_param('i', $currentBooking['movie_id']);
+            $movieTitleStmt->execute();
+            $movieTitle = (string)($movieTitleStmt->get_result()->fetch_assoc()['title'] ?? 'your movie');
+            $notification = 'Payment status for booking #' . $booking_id . ' (' . $movieTitle . ') on '
+                . (string)($currentBooking['show_date'] ?? '') . ' at ' . (string)($currentBooking['show_time'] ?? '')
+                . ' changed to ' . $payment_status . '.';
+            theaterCreateUserNotification($conn, (int)$currentBooking['user_id'], $notification, 'payment_status');
+        }
+        $conn->commit();
+        $transaction_started = false;
+    } catch (DomainException $exception) {
+        if ($transaction_started) {
+            $conn->rollback();
+        }
+        redirectAdminWithFlash('bookingsTab', 'error', $exception->getMessage());
+    } catch (Throwable $exception) {
+        if ($transaction_started) {
+            $conn->rollback();
+        }
+        error_log('Admin payment verification failed: ' . $exception->getMessage());
+        redirectAdminWithFlash('bookingsTab', 'error', 'Unable to update this payment. No changes were saved.');
     }
     redirectAdminWithFlash('bookingsTab', 'success', 'Booking and payment statuses were updated.');
 }
@@ -686,9 +789,15 @@ if (isset($_POST['restore_booking'])) {
             redirectAdminWithFlash('archiveTab', 'error', 'Cannot restore: seat ' . implode(', ', $conflicts) . ' was booked by someone else for that show.');
         }
 
-        $restore = $conn->prepare("INSERT INTO bookings SELECT * FROM booking_archive WHERE id = ?");
+        $restore = $conn->prepare("INSERT INTO bookings
+            (id, user_id, movie_id, seat_number, status, show_time, total_amount, payment_method, payment_status,
+             transaction_id, ticket_code, booking_date, payment_screenshot, show_date, cancelled_at, archived_at)
+            SELECT id, user_id, movie_id, seat_number, status, show_time, total_amount, payment_method, payment_status,
+                   transaction_id, ticket_code, booking_date, payment_screenshot, show_date, cancelled_at, archived_at
+            FROM booking_archive WHERE id = ?");
         $restore->bind_param("i", $booking_id);
         $restore->execute();
+        theaterReserveBookingSeats($conn, $availability['show_id'], $booking_id, $own_seats);
         $activate = $conn->prepare("UPDATE bookings SET status = 'Active', payment_status = 'Pending', archived_at = NULL, cancelled_at = NULL WHERE id = ?");
         $activate->bind_param('i', $booking_id);
         $activate->execute();
@@ -1615,7 +1724,8 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
                     <input type="date" id="preorderDate" value="<?= $h($today_date) ?>" min="<?= $h($today_date) ?>">
                 </label>
             </div>
-            <p style="display:flex;justify-content:flex-end;margin:0 0 14px;">
+            <p style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin:0 0 14px;">
+                <a class="btn btn-primary btn-sm" href="<?= $h(theaterUrl('admin_shows.php')) ?>"><i class="fa-solid fa-calendar-days"></i> Manage showtimes &amp; prices</a>
                 <a class="btn btn-outline btn-sm" href="<?= $h(theaterUrl('admin_movie_duplicates.php')) ?>"><i class="fa-solid fa-clone"></i> Review duplicate titles</a>
             </p>
             <div class="table-responsive">
@@ -1716,7 +1826,7 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
                                                 <option value="cancelled" <?= $booking_cancelled ? 'selected' : '' ?>>Cancel &amp; archive</option>
                                             </select>
                                             <select name="payment_status" aria-label="Payment status" onchange="submitBookingStatus(this.form, this);" style="--status-color:<?= $status_color ?>; --status-background:<?= $status_bg ?>;">
-                                                <?php foreach (['Success', 'Verified', 'Pending', 'Refunded'] as $payment_option): ?>
+                                                <?php foreach (['Success', 'Verified', 'Pending', 'Failed', 'Refunded'] as $payment_option): ?>
                                                     <option value="<?= $payment_option ?>" <?= $row_payment_status === $payment_option ? 'selected' : '' ?>><?= $payment_option ?></option>
                                                 <?php endforeach; ?>
                                             </select>
@@ -1810,6 +1920,7 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
             <div class="ticket-management-toolbar">
                 <div><h2>Ticket Records</h2><p>Search issued tickets and review active, cancelled, and refunded records.</p></div>
                 <div class="ticket-filters">
+                    <a class="btn btn-primary btn-sm" href="<?= $h(theaterUrl('admin_verify_ticket.php')) ?>"><i class="fa-solid fa-qrcode"></i> Verify a ticket</a>
                     <input type="search" id="ticketSearch" placeholder="Search customer, ticket, or movie" aria-label="Search tickets">
                     <select id="ticketStatusFilter" aria-label="Filter tickets by status">
                         <option value="all">All ticket statuses</option>
@@ -1825,18 +1936,25 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
                     <?php if ($tickets && $tickets->num_rows > 0): ?>
                         <?php while ($ticket = $tickets->fetch_assoc()):
                             $ticket_cancelled = theaterBookingIsCancelled($ticket);
+                            $ticket_payment = strtolower(trim((string)($ticket['payment_status'] ?? 'pending')));
+                            $ticket_booking = strtolower(trim((string)($ticket['status'] ?? 'active')));
+                            $ticket_inactive = $ticket_cancelled || in_array($ticket_booking, ['expired', 'completed'], true)
+                                || in_array($ticket_payment, ['failed', 'expired'], true);
                             $ticket_code = $ticket['ticket_code'] ?: ('CW-' . str_pad((string)$ticket['id'], 6, '0', STR_PAD_LEFT));
                             $ticket_show_date = $ticket['show_date'] ?: substr((string)$ticket['booking_date'], 0, 10);
+                            $ticket_status_label = $ticket_cancelled ? 'Cancelled / Refunded'
+                                : (in_array($ticket_booking, ['expired', 'completed'], true) ? ucfirst($ticket_booking)
+                                    : ucfirst($ticket_payment));
                         ?>
-                            <tr data-ticket-search="<?= $h(strtolower($ticket_code . ' ' . $ticket['user_name'] . ' ' . $ticket['user_email'] . ' ' . $ticket['movie_title'])) ?>" data-ticket-status="<?= $ticket_cancelled ? 'cancelled' : 'active' ?>">
+                            <tr data-ticket-search="<?= $h(strtolower($ticket_code . ' ' . $ticket['user_name'] . ' ' . $ticket['user_email'] . ' ' . $ticket['movie_title'])) ?>" data-ticket-status="<?= $ticket_inactive ? 'cancelled' : 'active' ?>">
                                 <td><strong><?= $h($ticket_code) ?></strong></td>
                                 <td><?= $h($ticket['user_name']) ?><small class="ticket-user-email"><?= $h($ticket['user_email']) ?></small></td>
                                 <td><?= $h($ticket['movie_title']) ?></td>
                                 <td><?= $h($ticket['seat_number']) ?></td>
                                 <td><?= $h(date('M d, Y', strtotime($ticket_show_date))) ?><small class="ticket-user-email"><?= $h(theaterFormatShowtime($ticket['show_time'] ?? '')) ?></small></td>
-                                <td><span class="booking-status-badge <?= $ticket_cancelled ? 'cancelled' : 'active' ?>"><?= $ticket_cancelled ? 'Cancelled / Refunded' : 'Active' ?></span></td>
+                                <td><span class="booking-status-badge <?= $ticket_inactive ? 'cancelled' : (in_array($ticket_payment, ['success', 'verified'], true) ? 'active' : 'payment') ?>"><?= $h($ticket_status_label) ?></span></td>
                                 <td><?= $h(date('M d, Y H:i', strtotime($ticket['booking_date']))) ?></td>
-                                <td><a href="ticket.php?id=<?= (int)$ticket['id'] ?>" target="_blank" rel="noopener">Open</a></td>
+                                <td><a href="ticket.php?id=<?= (int)$ticket['id'] ?>" target="_blank" rel="noopener">Open</a> · <a href="admin_verify_ticket.php?ticket=<?= rawurlencode($ticket_code) ?>">Verify</a></td>
                             </tr>
                         <?php endwhile; ?>
                     <?php else: ?>
@@ -2252,7 +2370,10 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:18px;">
                     <div class="form-group" style="grid-column:1/-1;"><label class="form-label" style="<?= $movie_modal_label ?>">Movie Title *</label><input type="text" name="title" <?= $is_add ? '' : 'id="edit_title"' ?> class="form-control" style="<?= $movie_modal_input ?>" required></div>
                     <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Genre *</label><input type="text" name="genre" <?= $is_add ? '' : 'id="edit_genre"' ?> class="form-control" style="<?= $movie_modal_input ?>" required></div>
+                    <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Language</label><input type="text" name="language" <?= $is_add ? '' : 'id="edit_language"' ?> maxlength="50" class="form-control" style="<?= $movie_modal_input ?>"></div>
                     <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Duration (Mins) *</label><input type="number" name="duration" <?= $is_add ? '' : 'id="edit_duration"' ?> class="form-control" style="<?= $movie_modal_input ?>" required></div>
+                    <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Director</label><input type="text" name="director" <?= $is_add ? '' : 'id="edit_director"' ?> maxlength="150" class="form-control" style="<?= $movie_modal_input ?>"></div>
+                    <div class="form-group" style="grid-column:1/-1;"><label class="form-label" style="<?= $movie_modal_label ?>">Cast</label><textarea name="cast_members" <?= $is_add ? '' : 'id="edit_cast_members"' ?> maxlength="5000" class="form-control" style="<?= $movie_modal_input ?>" rows="2"></textarea></div>
                     <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Ticket Price (Rs.) *</label><input type="number" step="0.01" name="price" <?= $is_add ? '' : 'id="edit_price"' ?> class="form-control" style="<?= $movie_modal_input ?>" required></div>
                     <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Base Rating (0 - 5)</label><input type="number" min="0" max="5" step="0.1" name="rating" <?= $is_add ? 'value="4.5"' : 'id="edit_rating"' ?> class="form-control" style="<?= $movie_modal_input ?>"></div>
                     <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Screening / Release Date</label><input type="date" name="release_date" <?= $is_add ? '' : 'id="edit_release_date"' ?> class="form-control" style="<?= $movie_modal_input ?>"></div>
@@ -2270,7 +2391,7 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
                             <option value="coming_soon" style="background:#0f1420;">Coming Soon</option>
                         </select>
                     </div>
-                    <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Daily Showtimes</label><input type="text" name="show_times" <?= $is_add ? 'value="11:00 AM, 03:00 PM, 07:00 PM"' : 'id="edit_show_times"' ?> class="form-control" style="<?= $movie_modal_input ?>"></div>
+                    <div class="form-group"><label class="form-label" style="<?= $movie_modal_label ?>">Legacy showtime text (not live availability)</label><input type="text" name="show_times" <?= $is_add ? '' : 'id="edit_show_times"' ?> class="form-control" style="<?= $movie_modal_input ?>"><small>Only dated records in Manage Showtimes are bookable.</small></div>
                     <div class="form-group" style="grid-column:1/-1;"><label class="form-label" style="<?= $movie_modal_label ?>">Description</label><textarea name="description" <?= $is_add ? '' : 'id="edit_desc"' ?> class="form-control" style="<?= $movie_modal_input ?>" rows="3"></textarea></div>
                 </div>
                 <button type="submit" name="<?= $submit_name ?>" class="btn btn-accent btn-lg" style="width:100%; margin-top:20px; border-radius:12px; font-weight:700; background:linear-gradient(135deg,#6366f1,#4f46e5); padding:14px;"><i class="fa-solid <?= $submit_icon ?>"></i> <?= $submit_label ?></button>
@@ -2551,8 +2672,11 @@ $h = function ($value) { return htmlspecialchars((string)$value, ENT_QUOTES, 'UT
         document.getElementById('edit_id').value = movie.id;
         document.getElementById('edit_title').value = movie.title || '';
         document.getElementById('edit_genre').value = movie.genre || '';
+        document.getElementById('edit_language').value = movie.language || '';
         document.getElementById('edit_duration').value = movie.duration || 120;
-        document.getElementById('edit_price').value = movie.price || 350;
+        document.getElementById('edit_director').value = movie.director || '';
+        document.getElementById('edit_cast_members').value = movie.cast_members || '';
+        document.getElementById('edit_price').value = movie.price ?? 0;
         document.getElementById('edit_rating').value = movie.rating ?? 4.5;
         document.getElementById('edit_release_date').value = movie.release_date || '';
         document.getElementById('edit_preorder_start_date').value = movie.preorder_start_date || '';

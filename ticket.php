@@ -6,6 +6,7 @@ if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 theaterRequireActiveUser($conn);
+theaterExpirePendingBookings($conn);
 
 $booking_id = intval($_GET['id'] ?? 0);
 
@@ -25,6 +26,27 @@ $stmt = $conn->prepare("
 $stmt->bind_param("i", $booking_id);
 $stmt->execute();
 $booking = $stmt->get_result()->fetch_assoc();
+$stmt->close();
+
+if (!$booking) {
+    $archiveStmt = $conn->prepare("
+        SELECT b.*, u.name as user_name, u.email as user_email, u.phone as user_phone,
+               m.title as movie_title, m.poster_image, m.duration, m.genre, m.price as single_price
+        FROM booking_archive b
+        LEFT JOIN users u ON b.user_id = u.id
+        LEFT JOIN movies m ON b.movie_id = m.id
+        WHERE b.id = ?
+        LIMIT 1
+    ");
+    $archiveStmt->bind_param('i', $booking_id);
+    $archiveStmt->execute();
+    $booking = $archiveStmt->get_result()->fetch_assoc();
+    $archiveStmt->close();
+    if ($booking) {
+        $booking['user_name'] = $booking['user_name'] ?: 'Former customer';
+        $booking['movie_title'] = $booking['movie_title'] ?: 'Archived movie';
+    }
+}
 
 if (!$booking) {
     echo "Ticket not found or invalid booking ID.";
@@ -45,6 +67,7 @@ $ticket_payment_status = strtolower(trim((string)($booking['payment_status'] ?? 
 $ticket_payment_label = in_array($ticket_payment_status, ['refund', 'refunded'], true)
     ? 'Refunded'
     : ucfirst($ticket_payment_status);
+$ticket_booking_status = strtolower(trim((string)($booking['status'] ?? 'active')));
 $ticket_code = $booking['ticket_code'] ?: ('CW-' . str_pad($booking['id'], 6, '0', STR_PAD_LEFT));
 $ticketShowDate = trim((string)($booking['show_date'] ?? ''));
 if ($ticketShowDate === '' || !theaterIsValidReleaseDate($ticketShowDate)) {
@@ -52,7 +75,40 @@ if ($ticketShowDate === '' || !theaterIsValidReleaseDate($ticketShowDate)) {
 }
 $ticketShowDateObject = DateTimeImmutable::createFromFormat('!Y-m-d', $ticketShowDate, new DateTimeZone('Asia/Kathmandu'));
 $ticketShowDateLabel = $ticketShowDateObject ? $ticketShowDateObject->format('M d, Y') : 'Not recorded';
-$qr_data = "CINEMA_WORLD_TICKET|" . $ticket_code . "|MOVIE:" . $booking['movie_title'] . "|SEATS:" . $booking['seat_number'] . "|USER:" . $booking['user_name'];
+$ticketHallName = 'Not recorded';
+if (theaterIsValidReleaseDate($ticketShowDate) && !empty($booking['movie_id'])) {
+    $hallStmt = $conn->prepare("SELECT screen_name, TIME_FORMAT(show_time, '%h:%i %p') AS display_time
+        FROM shows WHERE movie_id = ? AND show_date = ?");
+    $ticketMovieId = (int)$booking['movie_id'];
+    $hallStmt->bind_param('is', $ticketMovieId, $ticketShowDate);
+    $hallStmt->execute();
+    $hallResult = $hallStmt->get_result();
+    while ($show = $hallResult->fetch_assoc()) {
+        if (strcasecmp(
+            theaterFormatShowtime($show['display_time']),
+            theaterFormatShowtime($booking['show_time'] ?? '')
+        ) === 0) {
+            $ticketHallName = trim((string)$show['screen_name']) ?: 'Not recorded';
+            break;
+        }
+    }
+    $hallStmt->close();
+}
+$ticketShowtimePassed = $ticketShowDate < (new DateTimeImmutable('today', new DateTimeZone('Asia/Kathmandu')))->format('Y-m-d')
+    || ($ticketShowDate === (new DateTimeImmutable('today', new DateTimeZone('Asia/Kathmandu')))->format('Y-m-d')
+        && theaterShowtimeHasPassed($booking['show_time'] ?? '') === true);
+$ticket_is_verified = !$ticket_cancelled
+    && !$ticketShowtimePassed
+    && $ticket_booking_status === 'active'
+    && in_array($ticket_payment_status, ['success', 'verified'], true);
+$ticket_status_label = $ticket_cancelled
+    ? 'Cancelled'
+    : ($ticketShowtimePassed || $ticket_booking_status === 'expired'
+        ? 'Expired'
+        : ($ticket_booking_status === 'completed'
+            ? 'Completed'
+            : ($ticket_is_verified ? 'Verified' : $ticket_payment_label)));
+$qr_data = theaterUrl('admin_verify_ticket.php?ticket=' . rawurlencode($ticket_code));
 $ticketMovie = theaterEnrichMovieAssets($conn, [
     'id' => (int)$booking['movie_id'],
     'title' => (string)$booking['movie_title'],
@@ -242,7 +298,7 @@ $poster = theaterMoviePosterUrl($ticketMovie);
                     <img src="<?= htmlspecialchars($poster) ?>" alt="Poster" class="ticket-poster-thumb">
                     <div>
                         <span class="badge-status" style="font-size: 11px; margin-bottom: 6px; display: inline-block;">
-                            <i class="fa-solid fa-film"></i> AUDITORIUM 1 • LASER 4K
+                            <i class="fa-solid fa-film"></i> <?= htmlspecialchars($ticketHallName, ENT_QUOTES, 'UTF-8') ?>
                         </span>
                         <h2 style="font-size: 24px; color: #fff; margin-bottom: 6px; line-height: 1.2;">
                             <?= htmlspecialchars($booking['movie_title']) ?>
@@ -265,11 +321,15 @@ $poster = theaterMoviePosterUrl($ticketMovie);
                     <strong style="color: var(--accent);"><?= htmlspecialchars(theaterFormatShowtime($booking['show_time'] ?? ''), ENT_QUOTES, 'UTF-8') ?></strong>
                 </div>
                 <div class="detail-cell">
+                    <small>Hall / screen</small>
+                    <strong><?= htmlspecialchars($ticketHallName, ENT_QUOTES, 'UTF-8') ?></strong>
+                </div>
+                <div class="detail-cell">
                     <small>Selected Seats</small>
                     <strong style="color: #34d399; font-size: 18px;"><?= htmlspecialchars($booking['seat_number']) ?></strong>
                 </div>
                 <div class="detail-cell">
-                    <small>Total Paid</small>
+                    <small>Total Amount</small>
                     <strong>Rs. <?= number_format($booking['total_amount'] ?? ($booking['single_price'] ?: 350), 2) ?></strong>
                 </div>
                 <div class="detail-cell">
@@ -277,10 +337,10 @@ $poster = theaterMoviePosterUrl($ticketMovie);
                     <strong><?= htmlspecialchars($booking['user_name']) ?></strong>
                 </div>
                 <div class="detail-cell">
-                    <small>Payment Status</small>
-                    <strong class="booking-status-badge <?= $ticket_cancelled ? 'cancelled' : (in_array($ticket_payment_label, ['Success', 'Verified'], true) ? 'active' : 'payment') ?>">
-                        <i class="fa-solid <?= $ticket_cancelled ? 'fa-circle-xmark' : 'fa-circle-check' ?>" style="font-size:12px;"></i>
-                        <?= $ticket_cancelled ? 'Cancelled · ' : '' ?><?= htmlspecialchars($ticket_payment_label, ENT_QUOTES, 'UTF-8') ?>
+                    <small>Booking / Payment</small>
+                    <strong class="booking-status-badge <?= $ticket_cancelled || $ticket_status_label === 'Expired' ? 'cancelled' : ($ticket_is_verified ? 'active' : 'payment') ?>">
+                        <i class="fa-solid <?= $ticket_cancelled || $ticket_status_label === 'Expired' ? 'fa-circle-xmark' : ($ticket_is_verified ? 'fa-circle-check' : 'fa-clock') ?>" style="font-size:12px;"></i>
+                        <?= htmlspecialchars($ticket_status_label, ENT_QUOTES, 'UTF-8') ?>
                     </strong>
                 </div>
                 <div class="detail-cell">
@@ -302,19 +362,28 @@ $poster = theaterMoviePosterUrl($ticketMovie);
                         <?= htmlspecialchars($ticket_code) ?>
                     </strong>
                     <div class="barcode-font"><?= htmlspecialchars($ticket_code) ?></div>
-                    <small style="color: var(--text-dim); font-size: 10px; display: block; margin-top: -4px;">Txn Ref: <?= htmlspecialchars($booking['transaction_id'] ?? 'ONLINE') ?></small>
+                    <small style="color: var(--text-dim); font-size: 10px; display: block; margin-top: -4px;">Txn Ref: <?= htmlspecialchars($booking['transaction_id'] ?? 'Pending manual review') ?></small>
                 </div>
 
                 <div style="text-align: center;">
-                    <img src="https://api.qrserver.com/v1/create-qr-code/?size=110x110&data=<?= urlencode($qr_data) ?>" alt="Ticket QR" style="width: 85px; height: 85px; background: #fff; padding: 4px; border-radius: 8px; border: 2px solid var(--accent); display: block;">
-                    <small style="color: var(--text-dim); font-size: 10px; display: block; margin-top: 4px;">Gate Scanner</small>
+                    <?php if ($ticket_is_verified): ?>
+                        <img src="https://api.qrserver.com/v1/create-qr-code/?size=110x110&data=<?= urlencode($qr_data) ?>" alt="Verified ticket QR" style="width: 85px; height: 85px; background: #fff; padding: 4px; border-radius: 8px; border: 2px solid var(--accent); display: block;">
+                        <small style="color: var(--text-dim); font-size: 10px; display: block; margin-top: 4px;">Admin verification QR</small>
+                    <?php else: ?>
+                        <span style="display:grid;place-items:center;width:85px;height:85px;border-radius:8px;background:rgba(148,163,184,.08);color:#94a3b8;"><i class="fa-solid fa-clock" style="font-size:24px;"></i></span>
+                        <small style="color: var(--text-dim); font-size: 10px; display: block; margin-top: 4px;">Not valid for entry</small>
+                    <?php endif; ?>
                 </div>
             </div>
 
         </div>
 
         <p class="no-print" style="text-align: center; color: var(--text-dim); font-size: 12px; margin-top: 20px;">
-            <i class="fa-solid fa-circle-info"></i> Please present this digital QR code or printout at the cinema entrance. Doors open 15 minutes before showtime.
+            <?php if ($ticket_is_verified): ?>
+                <i class="fa-solid fa-circle-info"></i> Present this verified ticket QR for one-time admin check at the cinema entrance.
+            <?php else: ?>
+                <i class="fa-solid fa-circle-info"></i> This reservation is not an entry ticket. Payment must be verified before a QR pass is issued.
+            <?php endif; ?>
         </p>
     </div>
 

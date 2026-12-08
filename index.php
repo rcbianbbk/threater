@@ -13,11 +13,61 @@ include 'includes/header.php';
 date_default_timezone_set('Asia/Kathmandu');
 $theater_timezone = new DateTimeZone('Asia/Kathmandu');
 $theater_now = new DateTimeImmutable('now', $theater_timezone);
-$theater_today = $theater_now->format('Y-m-d');
+$booking_window = theaterGetRollingBookingWindow($theater_now);
+$theater_today = $booking_window['start'];
+$booking_window_start = $booking_window['start'];
+$booking_window_end = $booking_window['end'];
+$active_schedule_movie_ids = [];
+$advance_schedule_movie_ids = [];
+$schedule_price_by_movie = [];
+$active_schedule_stmt = $conn->prepare("SELECT show_id, movie_id, show_date,
+        TIME_FORMAT(show_time, '%H:%i') AS show_time, ticket_price, screen_name, seat_layout,
+        advance_booking_enabled, booking_open_date, booking_close_date
+    FROM shows
+    WHERE show_date BETWEEN ? AND ?
+      AND LOWER(TRIM(COALESCE(status, ''))) IN ('active', 'scheduled')
+    ORDER BY show_date, show_time");
+$active_schedule_stmt->bind_param('ss', $booking_window_start, $booking_window_end);
+$active_schedule_stmt->execute();
+$active_schedule_result = $active_schedule_stmt->get_result();
+while ($schedule_row = $active_schedule_result->fetch_assoc()) {
+    $schedule_time = (string)$schedule_row['show_time'];
+    if (!theaterShowIsWithinBookingWindow(
+            $schedule_row['show_date'],
+            $schedule_row['advance_booking_enabled'],
+            $schedule_row['booking_open_date'],
+            $schedule_row['booking_close_date'],
+            $theater_now
+        )
+        || (float)$schedule_row['ticket_price'] <= 0
+        || trim((string)$schedule_row['screen_name']) === ''
+        || trim((string)$schedule_row['seat_layout']) === '') {
+        continue;
+    }
+    try {
+        theaterParseSeatLayout((string)$schedule_row['seat_layout']);
+    } catch (InvalidArgumentException $exception) {
+        error_log('Ignoring show with invalid seat layout, show id ' . (int)$schedule_row['show_id']);
+        continue;
+    }
+    if ($schedule_row['show_date'] === $theater_today
+        && theaterShowtimeHasPassed($schedule_time, $theater_now) === true) {
+        continue;
+    }
+    $scheduleMovieId = (int)$schedule_row['movie_id'];
+    $active_schedule_movie_ids[$scheduleMovieId] = true;
+    if ($schedule_row['show_date'] > $theater_today) {
+        $advance_schedule_movie_ids[$scheduleMovieId] = true;
+    }
+    $schedulePrice = (float)$schedule_row['ticket_price'];
+    $schedule_price_by_movie[$scheduleMovieId] = isset($schedule_price_by_movie[$scheduleMovieId])
+        ? min($schedule_price_by_movie[$scheduleMovieId], $schedulePrice)
+        : $schedulePrice;
+}
+$active_schedule_stmt->close();
 $movie_sections = [
     'coming_soon' => [],
     'now_showing' => [],
-    'previous' => [],
 ];
 $all_movies = [];
 $rating_user_id = (int)($_SESSION['user_id'] ?? 0);
@@ -54,6 +104,10 @@ if ($rating_user_id > 0) {
     $recent_stmt->close();
     $recent_seen = [];
     foreach ($recent_rows as $recent_movie) {
+        if (!theaterMovieIsUpcoming($recent_movie, $theater_today)
+            && !isset($active_schedule_movie_ids[(int)$recent_movie['id']])) {
+            continue;
+        }
         $recent_key = function_exists('mb_strtolower')
             ? mb_strtolower(preg_replace('/\s+/', ' ', trim((string)$recent_movie['title'])), 'UTF-8')
             : strtolower(preg_replace('/\s+/', ' ', trim((string)$recent_movie['title'])));
@@ -116,7 +170,10 @@ if ($all_movies_result) {
                 + (trim((string)($candidate['description'] ?? '')) !== '' ? 1 : 0)
                 + (trim((string)($candidate['release_date'] ?? '')) !== '' ? 1 : 0)
                 + (trim((string)($candidate['status'] ?? '')) !== '' ? 1 : 0)
-                + ((int)$candidate['booking_count'] > 0 ? 2 : 0);
+                + ((int)$candidate['booking_count'] > 0 ? 2 : 0)
+                + (theaterMovieIsUpcoming($candidate, $theater_today) ? 12 : 0)
+                + (in_array(strtolower(trim((string)($candidate['status'] ?? ''))), ['now_showing', 'now showing', 'active'], true) ? 6 : 0)
+                + (isset($active_schedule_movie_ids[(int)$candidate['id']]) ? 8 : 0);
 
             if ($candidate_score > $best_score) {
                 $best_score = $candidate_score;
@@ -153,35 +210,23 @@ if ($all_movies_result) {
         $movie['booking_count'] = (int)$movie['booking_count'];
         $movie['rating_count'] = (int)$movie['rating_count'];
         $movie['user_rated'] = (int)$movie['user_rated'] > 0;
-        $today_showtimes_passed = false;
-
-        if (theaterMovieIsArchived($movie, $theater_today)) {
-            $movie['_display_group'] = 'previous';
-        } elseif (theaterMovieIsUpcoming($movie, $theater_today)) {
+        if (theaterMovieIsUpcoming($movie, $theater_today)) {
             $movie['_display_group'] = 'coming_soon';
+        } elseif (isset($active_schedule_movie_ids[(int)$movie['id']])
+            || in_array(strtolower(trim((string)($movie['status'] ?? ''))), ['now_showing', 'now showing', 'active'], true)) {
+            $movie['_display_group'] = 'now_showing';
         } else {
-            $showtimes = array_values(array_filter(array_map('trim', explode(',', (string)($movie['show_times'] ?? '')))));
-            if ($showtimes) {
-                $today_showtimes_passed = true;
-                foreach ($showtimes as $showtime) {
-                    $passed = theaterShowtimeHasPassed($showtime, $theater_now);
-                    if ($passed === null || !$passed) {
-                        $today_showtimes_passed = false;
-                        break;
-                    }
-                }
-            }
-            $movie['_display_group'] = $today_showtimes_passed ? 'previous' : 'now_showing';
+            continue;
         }
 
-        $movie['_today_showtimes_passed'] = $today_showtimes_passed;
+        $movie['_starting_price'] = $schedule_price_by_movie[(int)$movie['id']] ?? null;
         $all_movies[] = $movie;
         $movie_sections[$movie['_display_group']][] = $movie;
     }
 }
 
 $popular_movies = array_values(array_filter($all_movies, static function ($movie) {
-    return $movie['booking_count'] > 0 && $movie['_display_group'] !== 'previous';
+    return $movie['booking_count'] > 0;
 }));
 usort($popular_movies, static function ($first, $second) {
     return $second['booking_count'] <=> $first['booking_count'];
@@ -189,7 +234,7 @@ usort($popular_movies, static function ($first, $second) {
 $popular_movies = array_slice($popular_movies, 0, 8);
 
 $top_rated_movies = array_values(array_filter($all_movies, static function ($movie) {
-    return $movie['rating_count'] > 0 && $movie['_display_group'] !== 'previous';
+    return $movie['rating_count'] > 0;
 }));
 usort($top_rated_movies, static function ($first, $second) {
     $rating_order = (float)$second['display_rating'] <=> (float)$first['display_rating'];
@@ -232,8 +277,7 @@ if ($rating_user_id > 0) {
                 static function ($genre) { return strtolower(trim($genre)); },
                 explode('/', str_replace(',', '/', (string)$movie['genre']))
             )));
-            if ($movie['_display_group'] !== 'previous'
-                && !$movie['user_rated']
+            if (!$movie['user_rated']
                 && empty($wishlist_ids[(int)$movie['id']])
                 && array_intersect($preferred_genres, $movie_genres)) {
                 $recommended_movies[] = $movie;
@@ -248,13 +292,8 @@ if ($rating_user_id > 0) {
 
 $featured_movie = $movie_sections['coming_soon'][0]
     ?? $movie_sections['now_showing'][0]
-    ?? $movie_sections['previous'][0]
     ?? null;
-$featured_status = strtolower(trim((string)($featured_movie['status'] ?? '')));
 $featured_is_coming_soon = $featured_movie && $featured_movie['_display_group'] === 'coming_soon';
-$featured_is_previous = $featured_movie && $featured_movie['_display_group'] === 'previous';
-$featured_has_showtimes = $featured_movie && trim((string)($featured_movie['show_times'] ?? '')) !== '';
-$featured_is_today_expired = $featured_movie && !empty($featured_movie['_today_showtimes_passed']);
 $featured_trailer_url = trim((string)($featured_movie['trailer_url'] ?? ''));
 $featured_trailer_video_id = theaterYouTubeVideoId($featured_trailer_url);
 $featured_rating = isset($featured_movie['display_rating']) && $featured_movie['display_rating'] !== null
@@ -314,13 +353,11 @@ $featured_poster = $featured_movie
             
             <div class="hero-badges" style="position: absolute; top: 25px; left: 30px; display: flex; gap: 10px;">
                 <span class="<?= $featured_is_coming_soon ? 'hero-preorder-badge' : '' ?>" style="background: rgba(229,9,20,0.9); color: #fff; backdrop-filter: blur(8px); padding: 6px 14px; font-size: 12px; border-radius: 20px; font-weight: 600;">
-                    <i class="fa-solid <?= $featured_is_coming_soon ? 'fa-calendar-check' : ($featured_is_previous ? 'fa-clock-rotate-left' : 'fa-fire') ?>" style="color: #ffd700; margin-right: 4px;"></i>
-                    <?= $featured_is_coming_soon ? 'PRE-ORDER OPEN' : ($featured_is_today_expired ? "TODAY'S SHOWS ENDED" : ($featured_is_previous ? 'PREVIOUS MOVIE' : 'FEATURED PREMIERE')) ?>
+                    <i class="fa-solid <?= $featured_is_coming_soon ? 'fa-calendar-check' : 'fa-fire' ?>" style="color: #ffd700; margin-right: 4px;"></i>
+                    <?= $featured_is_coming_soon ? 'PRE-ORDER' : 'NOW SHOWING' ?>
                 </span>
                 <?php if ($featured_is_coming_soon): ?>
                     <span class="hero-release-badge"><i class="fa-regular fa-calendar"></i> <?= $featured_release_label ? 'Releases ' . htmlspecialchars($featured_release_label) : 'Coming Soon' ?></span>
-                <?php elseif ($featured_is_previous && $featured_release_label): ?>
-                    <span class="hero-release-badge"><i class="fa-regular fa-calendar"></i> Released <?= htmlspecialchars($featured_release_label) ?></span>
                 <?php endif; ?>
                 <span class="movie-rating-badge">
                     <?php if ($featured_rating !== null): ?>
@@ -344,21 +381,13 @@ $featured_poster = $featured_movie
                 </p>
                 <?php if ($featured_is_coming_soon): ?>
                     <p class="hero-preorder-note">Pre-order tickets<?= $featured_release_label ? ' · Releases ' . htmlspecialchars($featured_release_label) : '' ?></p>
-                <?php elseif ($featured_is_previous): ?>
-                    <p class="hero-preorder-note"><?= $featured_is_today_expired ? "Today's scheduled showtimes have ended. Check back tomorrow." : 'This movie has moved to the archive and is not bookable.' ?></p>
                 <?php endif; ?>
                 
                 <div class="hero-ctas" style="display: flex; flex-wrap: wrap; gap: 14px; align-items: center;">
                     <a href="movie.php?id=<?= (int)$featured_movie['id'] ?>" class="btn btn-outline btn-lg"><i class="fa-solid fa-circle-info"></i> Movie details</a>
-                    <?php if (!$featured_is_previous && $featured_has_showtimes): ?>
-                        <a href="book.php?movie_id=<?= (int)$featured_movie['id'] ?>" onclick="handleBooking(event, this.href)" class="btn btn-accent btn-lg" style="background: #e50914; color: #fff; border: none; padding: 12px 24px; border-radius: 8px; font-weight: 600; text-decoration: none;">
-                            <i class="fa-solid fa-ticket"></i> <?= $featured_is_coming_soon ? 'Pre-Order Tickets' : 'Book Tickets Now' ?> (Rs. <?= number_format((float)$featured_movie['price'], 2) ?>)
-                        </a>
-                    <?php elseif (!$featured_is_previous): ?>
-                        <span class="movie-expired-label"><i class="fa-regular fa-clock"></i> Showtimes unavailable</span>
-                    <?php else: ?>
-                        <span class="movie-expired-label"><i class="fa-solid fa-ban"></i> Booking unavailable</span>
-                    <?php endif; ?>
+                    <a href="book.php?movie_id=<?= (int)$featured_movie['id'] ?>&amp;embed=1" class="btn btn-accent btn-lg" data-index-booking data-movie-title="<?= htmlspecialchars($featured_movie['title'], ENT_QUOTES, 'UTF-8') ?>" aria-label="Book now for <?= htmlspecialchars($featured_movie['title'], ENT_QUOTES, 'UTF-8') ?>" style="background: #e50914; color: #fff; border: none; padding: 12px 24px; border-radius: 8px; font-weight: 700; text-decoration: none;">
+                        <i class="fa-solid fa-ticket"></i> BOOK NOW
+                    </a>
                     <?php if ($featured_trailer_video_id !== ''): ?>
                         <button type="button" data-trailer-title="<?= htmlspecialchars($featured_movie['title'], ENT_QUOTES, 'UTF-8') ?>" data-trailer-url="<?= htmlspecialchars($featured_trailer_url, ENT_QUOTES, 'UTF-8') ?>" class="btn btn-outline btn-lg" style="backdrop-filter: blur(10px); background: rgba(255,255,255,0.08); color: #fff; border: 1px solid rgba(255,255,255,0.2); padding: 12px 24px; border-radius: 8px; cursor: pointer;">
                             <i class="fa-solid fa-play" style="color: #e50914;"></i> Watch Trailer
@@ -450,14 +479,13 @@ $featured_poster = $featured_movie
         </section>
     <?php endforeach; ?>
 
-    <!-- Now Showing, Coming Soon, and Previous Movies -->
+    <!-- Now Showing and Coming Soon -->
     <section class="container movie-grid-section" style="margin-bottom: 60px;">
         <div id="moviesGrid" style="display:flex; flex-direction:column; gap:28px;">
             <?php
             $display_sections = [
                 ['key' => 'coming_soon', 'title' => 'Coming Soon', 'subtitle' => 'Reserve seats for upcoming releases.', 'movies' => $movie_sections['coming_soon']],
                 ['key' => 'now_showing', 'title' => 'Now Showing', 'subtitle' => 'Choose a movie and a remaining showtime.', 'movies' => $movie_sections['now_showing']],
-                ['key' => 'previous', 'title' => 'Previous Movies', 'subtitle' => 'Archived releases and screenings whose showtimes have ended today.', 'movies' => $movie_sections['previous']],
             ];
             $has_display_movies = false;
             foreach ($display_sections as $display_section):
@@ -466,7 +494,7 @@ $featured_poster = $featured_movie
                 }
                 $has_display_movies = true;
             ?>
-                <section class="movie-group" id="<?= $display_section['key'] === 'now_showing' ? 'now-showing' : ($display_section['key'] === 'coming_soon' ? 'coming-soon' : 'previous-movies') ?>" data-movie-group="<?= htmlspecialchars($display_section['key'], ENT_QUOTES, 'UTF-8') ?>">
+                <section class="movie-group" id="<?= $display_section['key'] === 'now_showing' ? 'now-showing' : 'coming-soon' ?>" data-movie-group="<?= htmlspecialchars($display_section['key'], ENT_QUOTES, 'UTF-8') ?>">
                     <div class="movie-group-heading">
                         <div>
                             <h2><?= htmlspecialchars($display_section['title'], ENT_QUOTES, 'UTF-8') ?></h2>
@@ -477,8 +505,6 @@ $featured_poster = $featured_movie
                     <div class="movie-group-grid">
                         <?php foreach ($display_section['movies'] as $m):
                             $is_coming_soon = $display_section['key'] === 'coming_soon';
-                            $is_previous = $display_section['key'] === 'previous';
-                            $is_today_expired = !empty($m['_today_showtimes_passed']);
                             $poster = theaterMoviePosterUrl($m);
                             $rating = isset($m['display_rating']) && $m['display_rating'] !== null
                                 ? max(0, min(5, (float)$m['display_rating']))
@@ -495,7 +521,7 @@ $featured_poster = $featured_movie
                             $trailer_video_id = theaterYouTubeVideoId($trailer_url);
                             $movie_language = trim((string)($m['language'] ?? ''));
                             $movie_year = !empty($m['release_date']) ? date('Y', strtotime((string)$m['release_date'])) : '';
-                            $movie_status_filter = $is_coming_soon ? 'coming_soon' : ($is_previous ? 'previous' : 'now_showing');
+                            $movie_status_filter = $is_coming_soon ? 'coming_soon' : 'now_showing';
                             $movie_description = trim((string)($m['description'] ?? ''));
                             if (strlen($movie_description) > 160) {
                                 $movie_description = substr($movie_description, 0, 157) . '...';
@@ -505,8 +531,8 @@ $featured_poster = $featured_movie
                                 <div class="movie-poster-wrap">
                                     <img class="movie-poster-image" src="<?= htmlspecialchars($poster, ENT_QUOTES, 'UTF-8') ?>" alt="<?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>" loading="lazy" onerror="this.onerror=null;this.src='assets/images/movie-poster-placeholder.svg'">
                                     <div style="position:absolute; top:12px; left:12px; right:12px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
-                                        <span class="movie-status-badge <?= $is_coming_soon || $is_previous ? 'coming-soon' : '' ?>" style="background:<?= $is_previous ? 'rgba(100,116,139,0.95)' : ($is_coming_soon ? 'rgba(245,158,11,0.95)' : 'rgba(229,9,20,0.9)') ?>; color:#fff; padding:4px 10px; font-size:10px; font-weight:bold; border-radius:4px;">
-                                            <?= $is_previous ? ($is_today_expired ? "TODAY'S SHOWS ENDED" : 'PREVIOUS MOVIE') : ($is_coming_soon ? 'COMING SOON' : 'NOW SHOWING') ?>
+                                        <span class="movie-status-badge <?= $is_coming_soon ? 'coming-soon' : '' ?>" style="background:<?= $is_coming_soon ? 'rgba(245,158,11,0.95)' : 'rgba(229,9,20,0.9)' ?>; color:#fff; padding:4px 10px; font-size:10px; font-weight:bold; border-radius:4px;">
+                                            <?= $is_coming_soon ? 'COMING SOON' : 'NOW SHOWING' ?>
                                         </span>
                                         <span class="movie-rating-badge movie-card-rating">
                                             <?php if ($rating !== null): ?><span class="movie-rating-stars"><?= theaterRatingStarsHtml($rating) ?></span><span><?= number_format($rating, 1) ?>/5</span><small><?= (int)($m['rating_count'] ?? 0) ?> reviews</small><?php else: ?><span>Not rated</span><?php endif; ?>
@@ -514,13 +540,8 @@ $featured_poster = $featured_movie
                                     </div>
                                     <?php if ($is_coming_soon): ?>
                                         <div class="movie-preorder-ribbon">
-                                            <strong>PRE-ORDER</strong>
+                                            <strong><?= isset($advance_schedule_movie_ids[(int)$m['id']]) ? 'ADVANCE BOOKING' : 'COMING SOON' ?></strong>
                                             <span><?= $release_label ? 'Releases ' . htmlspecialchars($release_label, ENT_QUOTES, 'UTF-8') : 'Coming Soon' ?></span>
-                                        </div>
-                                    <?php elseif ($is_previous): ?>
-                                        <div class="movie-preorder-ribbon previous-ribbon">
-                                            <strong><?= $is_today_expired ? "TODAY'S SHOWS ENDED" : 'ARCHIVED' ?></strong>
-                                            <span><?= $release_label ? 'Released ' . htmlspecialchars($release_label, ENT_QUOTES, 'UTF-8') : 'Not bookable' ?></span>
                                         </div>
                                     <?php endif; ?>
                                 </div>
@@ -539,7 +560,7 @@ $featured_poster = $featured_movie
 
                                     <div class="movie-price-actions">
                                         <div class="premium-movie-price">
-                                            <small>Rs.</small> <?= number_format((float)$m['price'], 2) ?>
+                                            <?php if ($m['_starting_price'] !== null): ?><small>From Rs.</small> <?= number_format((float)$m['_starting_price'], 2) ?><?php else: ?><small>Schedule pending</small><?php endif; ?>
                                         </div>
                                         <div style="display:flex; gap:6px;">
                                             <?php if ($trailer_video_id !== ''): ?>
@@ -552,15 +573,9 @@ $featured_poster = $featured_movie
                                             <a href="rate_movie.php?movie_id=<?= (int)$m['id'] ?>" onclick="return handleProtected(event, this.href)" class="movie-review-link" aria-label="Rate <?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>">
                                                 <i class="fa-regular fa-star"></i> Rate
                                             </a>
-                                            <?php if (!$is_previous && trim((string)($m['show_times'] ?? '')) !== ''): ?>
-                                                <a class="movie-book-button" href="book.php?movie_id=<?= (int)$m['id'] ?>" onclick="handleBooking(event, this.href)">
-                                                    <i class="fa-solid fa-ticket"></i> <?= $is_coming_soon ? 'Pre-Order' : 'Book Tickets' ?>
-                                                </a>
-                                            <?php elseif (!$is_previous): ?>
-                                                <span class="movie-expired-label">Showtimes unavailable</span>
-                                            <?php else: ?>
-                                                <span class="movie-expired-label" aria-disabled="true">Not bookable</span>
-                                            <?php endif; ?>
+                                            <a class="movie-book-button" href="book.php?movie_id=<?= (int)$m['id'] ?>&amp;embed=1" data-index-booking data-movie-title="<?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>" aria-label="Book now for <?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>">
+                                                <i class="fa-solid fa-ticket"></i> BOOK NOW
+                                            </a>
                                         </div>
                                         <?php if ($rating_user_id > 0): ?>
                                             <form class="wishlist-card-form" method="post" action="wishlist_action.php">
@@ -592,6 +607,94 @@ $featured_poster = $featured_movie
         </div>
     </section>
 </main>
+
+<style>
+.movie-booking-modal[hidden] { display: none; }
+.movie-booking-modal {
+    position: fixed;
+    inset: 0;
+    z-index: 100200;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(3, 5, 10, .88);
+    backdrop-filter: blur(10px);
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity .18s ease, visibility .18s ease;
+}
+.movie-booking-modal.is-open { opacity: 1; visibility: visible; }
+.movie-booking-dialog {
+    width: min(1280px, 100%);
+    max-height: 94vh;
+    overflow: hidden;
+    border: 1px solid rgba(212, 175, 55, .55);
+    border-radius: 18px;
+    background: #080b12;
+    box-shadow: 0 28px 90px rgba(0, 0, 0, .8);
+    transform: translateY(12px);
+    transition: transform .18s ease;
+}
+.movie-booking-modal.is-open .movie-booking-dialog { transform: translateY(0); }
+.movie-booking-heading {
+    min-height: 58px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 18px;
+    color: #fff;
+    border-bottom: 1px solid rgba(212, 175, 55, .25);
+}
+.movie-booking-heading h2 { margin: 0; font-size: 17px; }
+.movie-booking-close {
+    width: 38px;
+    height: 38px;
+    border: 1px solid rgba(212, 175, 55, .35);
+    border-radius: 50%;
+    background: transparent;
+    color: #f5d36a;
+    font-size: 20px;
+    cursor: pointer;
+}
+.movie-booking-frame-wrap { position: relative; }
+.movie-booking-frame {
+    display: block;
+    width: 100%;
+    height: min(84vh, 920px);
+    border: 0;
+    background: #080b12;
+}
+.movie-booking-loading {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: #f5d36a;
+    background: #080b12;
+}
+.movie-booking-loading[hidden] { display: none; }
+@media (max-width: 700px) {
+    .movie-booking-modal { padding: 6px; }
+    .movie-booking-dialog { max-height: 98vh; border-radius: 12px; }
+    .movie-booking-frame { height: 88vh; }
+    .movie-booking-heading h2 { font-size: 14px; }
+}
+</style>
+
+<div id="movieBookingModal" class="movie-booking-modal" role="dialog" aria-modal="true" aria-labelledby="movieBookingTitle" aria-hidden="true" hidden>
+    <section class="movie-booking-dialog">
+        <div class="movie-booking-heading">
+            <h2 id="movieBookingTitle">Book movie tickets</h2>
+            <button type="button" class="movie-booking-close" id="closeMovieBooking" aria-label="Close booking">×</button>
+        </div>
+        <div class="movie-booking-frame-wrap">
+            <div class="movie-booking-loading" id="movieBookingLoading" role="status">Loading live showtimes and seats…</div>
+            <iframe id="movieBookingFrame" class="movie-booking-frame" src="about:blank" title="Movie booking and seat selection"></iframe>
+        </div>
+    </section>
+</div>
 
 <!-- Trailer Modal Popup -->
 <div id="trailerModal" style="display: none; position: fixed; inset: 0; width: 100%; height: 100%; padding: 16px; box-sizing: border-box; overflow-y: auto; background: rgba(0,0,0,0.85); z-index: 99999; align-items: center; justify-content: center; backdrop-filter: blur(8px);">
@@ -640,6 +743,60 @@ $featured_poster = $featured_movie
 <script>
 const isLoggedIn = <?= $is_logged_in ?>;
 let pendingBookingUrl = '';
+const movieBookingModal = document.getElementById('movieBookingModal');
+const movieBookingFrame = document.getElementById('movieBookingFrame');
+const movieBookingLoading = document.getElementById('movieBookingLoading');
+let movieBookingReturnFocus = null;
+let movieBookingCloseTimer = null;
+
+function openIndexBooking(event, link) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    const destination = new URL(link.href, window.location.href);
+    if (destination.origin !== window.location.origin) return;
+
+    const localTarget = destination.pathname + destination.search + destination.hash;
+    if (!isLoggedIn) {
+        openAuthPrompt(localTarget);
+        return;
+    }
+
+    window.clearTimeout(movieBookingCloseTimer);
+    movieBookingReturnFocus = link;
+    document.getElementById('movieBookingTitle').textContent = 'Book tickets · ' + (link.dataset.movieTitle || 'Selected movie');
+    movieBookingLoading.hidden = false;
+    movieBookingModal.hidden = false;
+    movieBookingModal.setAttribute('aria-hidden', 'false');
+    document.body.style.overflow = 'hidden';
+    movieBookingFrame.onload = () => { movieBookingLoading.hidden = true; };
+    window.requestAnimationFrame(() => movieBookingModal.classList.add('is-open'));
+    movieBookingFrame.src = destination.pathname + destination.search;
+    document.getElementById('closeMovieBooking').focus();
+}
+
+function closeIndexBooking() {
+    if (movieBookingModal.hidden) return;
+    movieBookingModal.classList.remove('is-open');
+    movieBookingModal.setAttribute('aria-hidden', 'true');
+    document.body.style.overflow = '';
+    movieBookingCloseTimer = window.setTimeout(() => {
+        movieBookingModal.hidden = true;
+        movieBookingFrame.src = 'about:blank';
+        if (movieBookingReturnFocus && movieBookingReturnFocus.isConnected) movieBookingReturnFocus.focus();
+    }, 180);
+}
+
+document.querySelectorAll('[data-index-booking]').forEach((link) => {
+    link.addEventListener('click', (event) => openIndexBooking(event, link));
+});
+document.getElementById('closeMovieBooking').addEventListener('click', closeIndexBooking);
+movieBookingModal.addEventListener('click', (event) => {
+    if (event.target === movieBookingModal) closeIndexBooking();
+});
+document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !movieBookingModal.hidden) closeIndexBooking();
+});
+
 function showCatalogToast(message) {
     let toast = document.getElementById('catalogToast');
     if (!toast) {

@@ -95,6 +95,7 @@ if ($notifications_table_available && $current_user) {
 }
 
 $current_script = basename($_SERVER['PHP_SELF']);
+$is_embedded_booking = $current_script === 'book.php' && ($_GET['embed'] ?? '') === '1';
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -102,6 +103,7 @@ $current_script = basename($_SERVER['PHP_SELF']);
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <base href="<?= htmlspecialchars(theaterPageBaseUrl(), ENT_QUOTES, 'UTF-8') ?>">
+    <link rel="icon" href="favicon.svg" type="image/svg+xml">
     <script>
         (function () {
             var preference = 'system';
@@ -128,8 +130,28 @@ $current_script = basename($_SERVER['PHP_SELF']);
     <!-- Global CSS -->
     <link rel="stylesheet" href="assets/css/main.css">
     <?php if(isset($extra_css)) echo $extra_css; ?>
+    <?php if ($is_embedded_booking): ?>
+        <style>
+            body.booking-embed-page #notification-bar,
+            body.booking-embed-page > header,
+            body.booking-embed-page > .main-footer,
+            body.booking-embed-page > #cinemaChatWidget {
+                display: none !important;
+            }
+
+            body.booking-embed-page main#booking {
+                max-width: 1440px;
+                margin: 14px auto 28px !important;
+                padding: 0 14px;
+            }
+
+            body.booking-embed-page .booking-layout {
+                gap: 18px;
+            }
+        </style>
+    <?php endif; ?>
 </head>
-<body style="background-color: #08090d; color: #e5e5e5; font-family: 'Plus Jakarta Sans', sans-serif; margin: 0;">
+<body class="<?= $is_embedded_booking ? 'booking-embed-page' : '' ?>" style="background-color: #08090d; color: #e5e5e5; font-family: 'Plus Jakarta Sans', sans-serif; margin: 0;">
 
     <!-- Dynamic Notification / Announcement Bar -->
     <div id="notification-bar" style="background: linear-gradient(135deg, #d4af37, #aa771c); color: #000; padding: 10px 20px; text-align: center; font-size: 13px; font-weight: 700; position: relative; width: 100%; z-index: 1001; box-shadow: 0 2px 10px rgba(212,175,55,0.3);">
