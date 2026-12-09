@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="900" viewBox="0 0 600 900">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#64bce8"/><stop offset=".75" stop-color="#d5eff6"/><stop offset="1" stop-color="#f7d8a1"/></linearGradient>
+  </defs>
+  <rect width="600" height="900" fill="url(#sky)"/>
+  <circle cx="300" cy="340" r="205" fill="#f5b62d"/>
+  <circle cx="300" cy="340" r="170" fill="#e33a31"/>
+  <path d="M196 322l-44-66 82 40 66-95 66 95 82-40-44 66z" fill="#b72825"/>
+  <circle cx="250" cy="332" r="18" fill="#fff"/><circle cx="350" cy="332" r="18" fill="#fff"/>
+  <circle cx="250" cy="332" r="8" fill="#111"/><circle cx="350" cy="332" r="8" fill="#111"/>
+  <path d="M258 395l42-42 42 42z" fill="#f2b23d"/>
+  <text x="300" y="670" fill="#d72f26" font-family="Arial Black, Arial, sans-serif" font-size="58" text-anchor="middle">THE ANGRY</text>
+  <text x="300" y="736" fill="#d72f26" font-family="Arial Black, Arial, sans-serif" font-size="58" text-anchor="middle">BIRDS MOVIE 3</text>
+</svg>

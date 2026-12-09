@@ -204,22 +204,43 @@ function theaterGetMovieScreeningSchedule($conn, $movieId, $startDate) {
         throw new InvalidArgumentException('A valid screening start date is required.');
     }
 
-    $window = theaterGetRollingBookingWindow();
-    $windowStart = $window['start'];
-    $windowEnd = $window['end'];
+    $windowStart = $startDate;
     $movieId = (int)$movieId;
     $schedule = [];
+    $movieStmt = $conn->prepare('SELECT release_date, preorder_start_date, status FROM movies WHERE id = ? LIMIT 1');
+    if (!$movieStmt) {
+        throw new RuntimeException('Unable to load the movie booking window.');
+    }
+    $movieStmt->bind_param('i', $movieId);
+    $movieStmt->execute();
+    $movie = $movieStmt->get_result()->fetch_assoc();
+    $movieStmt->close();
+    if (!$movie) {
+        return $schedule;
+    }
+
+    $today = (new DateTimeImmutable($windowStart, new DateTimeZone('Asia/Kathmandu')))->format('Y-m-d');
+    $releaseDate = trim((string)($movie['release_date'] ?? ''));
+    $advanceOpenDate = trim((string)($movie['preorder_start_date'] ?? ''));
+    if ($releaseDate !== '' && theaterIsValidReleaseDate($releaseDate)) {
+        $release = new DateTimeImmutable($releaseDate, new DateTimeZone('Asia/Kathmandu'));
+        $advanceOpenDate = $release->modify('-7 days')->format('Y-m-d');
+    }
+    if ($advanceOpenDate !== '' && $today < $advanceOpenDate) {
+        return $schedule;
+    }
+
     $stmt = $conn->prepare("SELECT show_id, DATE_FORMAT(show_time, '%h:%i %p') AS show_time, show_date,
             ticket_price, screen_name, seat_layout, advance_booking_enabled,
             booking_open_date, booking_close_date
         FROM shows
-        WHERE movie_id = ? AND show_date BETWEEN ? AND ?
+        WHERE movie_id = ? AND show_date >= ?
           AND LOWER(TRIM(COALESCE(status, ''))) IN ('active', 'scheduled')
         ORDER BY show_date ASC, show_time ASC");
     if (!$stmt) {
         throw new RuntimeException('Unable to load published screening dates.');
     }
-    $stmt->bind_param('iss', $movieId, $windowStart, $windowEnd);
+    $stmt->bind_param('is', $movieId, $windowStart);
     $stmt->execute();
     $result = $stmt->get_result();
     while ($show = $result->fetch_assoc()) {
@@ -227,7 +248,8 @@ function theaterGetMovieScreeningSchedule($conn, $movieId, $startDate) {
             $show['show_date'],
             $show['advance_booking_enabled'],
             $show['booking_open_date'],
-            $show['booking_close_date']
+            $show['booking_close_date'],
+            new DateTimeImmutable($today, new DateTimeZone('Asia/Kathmandu'))
         )) {
             continue;
         }
@@ -256,16 +278,13 @@ function theaterGetMovieScreeningSchedule($conn, $movieId, $startDate) {
 }
 
 function theaterGetNextAdvanceScreeningDate($conn, $movieId) {
-    $window = theaterGetRollingBookingWindow();
-    $windowEnd = $window['end'];
-    $windowStart = $window['start'];
+    $today = (new DateTimeImmutable('today', new DateTimeZone('Asia/Kathmandu')))->format('Y-m-d');
     $stmt = $conn->prepare("SELECT show_date, booking_open_date
         FROM shows
         WHERE movie_id = ? AND show_date > ?
           AND advance_booking_enabled = 1
           AND LOWER(TRIM(COALESCE(status, ''))) IN ('active', 'scheduled')
-          AND (booking_open_date IS NULL OR booking_open_date <= show_date)
-          AND (booking_close_date IS NULL OR booking_close_date >= ?)
+          AND (booking_open_date IS NULL OR booking_open_date <= ?)
           AND ticket_price > 0
         ORDER BY show_date, show_time
         LIMIT 1");
@@ -273,7 +292,7 @@ function theaterGetNextAdvanceScreeningDate($conn, $movieId) {
         throw new RuntimeException('Unable to check upcoming advance screenings.');
     }
     $movieId = (int)$movieId;
-    $stmt->bind_param('iss', $movieId, $windowEnd, $windowStart);
+    $stmt->bind_param('iss', $movieId, $today, $today);
     $stmt->execute();
     $show = $stmt->get_result()->fetch_assoc();
     $stmt->close();
@@ -566,7 +585,7 @@ function theaterCreateUserNotification($conn, $userId, $message, $type) {
 
 function theaterLockScreeningSeats($conn, $movieId, $showDate, $showTime, $requestedSeats, $excludeBookingId = null) {
     $movieId = (int)$movieId;
-    if ($excludeBookingId === null && !theaterShowIsWithinBookingWindow($showDate, true)) {
+    if ($excludeBookingId === null && !theaterShowIsWithinBookingWindow($showDate, true, null, null)) {
         return ['exists' => false, 'conflicts' => []];
     }
     $movieLock = $conn->prepare('SELECT id FROM movies WHERE id = ? FOR UPDATE');
@@ -855,8 +874,8 @@ function theaterShowIsWithinBookingWindow($showDate, $advanceBookingEnabled, $bo
     $window = theaterGetRollingBookingWindow($now);
     $showDate = (string)$showDate;
     if ($showDate === '' || !theaterIsValidReleaseDate($showDate)
-        || $showDate < $window['start'] || $showDate > $window['end']
-        || ($showDate > $window['start'] && !(bool)$advanceBookingEnabled)) {
+        || $showDate < $window['start']
+        || ($showDate > $window['end'] && !(bool)$advanceBookingEnabled)) {
         return false;
     }
 
@@ -870,7 +889,7 @@ function theaterShowIsWithinBookingWindow($showDate, $advanceBookingEnabled, $bo
     }
     if ($bookingCloseDate !== null && $bookingCloseDate !== '') {
         if (!theaterIsValidReleaseDate($bookingCloseDate)
-            || $bookingCloseDate > $showDate
+            || $bookingCloseDate < $showDate
             || $bookingToday > $bookingCloseDate
             || ($bookingOpenDate !== null && $bookingOpenDate !== '' && $bookingOpenDate > $bookingCloseDate)) {
             return false;
@@ -1439,11 +1458,13 @@ $conn->query("CREATE TABLE IF NOT EXISTS booking_seat_reservations (
 // Ensure default rich sample movies exist if database is fresh
 $check_movies = $conn->query("SELECT COUNT(*) as cnt FROM movies");
 if ($check_movies && $check_movies->fetch_assoc()['cnt'] == 0) {
-    $conn->query("INSERT INTO movies (title, genre, duration, price, poster_image, description, rating, trailer_url, show_times, status) VALUES 
-    ('Oppenheimer', 'Biography / Drama / History', 180, 400.00, 'https://images.unsplash.com/photo-1536440136628-849c177e76a1?w=800&auto=format&fit=crop&q=80', 'The story of American scientist J. Robert Oppenheimer and his role in the development of the atomic bomb.', 4.5, 'https://www.youtube.com/watch?v=uYPbbksJxIg', '11:00 AM, 02:45 PM, 06:30 PM, 10:00 PM', 'now_showing'),
-    ('Dune: Part Two', 'Action / Adventure / Sci-Fi', 166, 450.00, 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=800&auto=format&fit=crop&q=80', 'Paul Atreides unites with Chani and the Fremen while seeking revenge against the conspirators who destroyed his family.', 4.4, 'https://www.youtube.com/watch?v=Way9Dexny3w', '10:00 AM, 01:30 PM, 05:00 PM, 08:30 PM', 'now_showing'),
-    ('Spider-Man: Across the Spider-Verse', 'Animation / Action / Adventure', 140, 380.00, 'https://images.unsplash.com/photo-1635805737707-575885ab0820?w=800&auto=format&fit=crop&q=80', 'Miles Morales catapults across the Multiverse, where he encounters a team of Spider-People charged with protecting its very existence.', 4.4, 'https://www.youtube.com/watch?v=cqGjhVJWtEg', '11:30 AM, 03:00 PM, 06:15 PM, 09:15 PM', 'now_showing'),
-    ('Interstellar Remastered', 'Adventure / Drama / Sci-Fi', 169, 420.00, 'https://images.unsplash.com/photo-1451187580459-43490279c0fa?w=800&auto=format&fit=crop&q=80', 'When Earth becomes uninhabitable in the future, a farmer and ex-NASA pilot is tasked to pilot a spacecraft to find a new planet.', 4.4, 'https://www.youtube.com/watch?v=zSWdZVtXT7E', '12:00 PM, 04:00 PM, 07:45 PM', 'now_showing')
+    $conn->query("INSERT INTO movies (title, genre, language, duration, release_date, price, poster_url, poster_image, description, rating, show_times, status, trailer_url) VALUES
+    ('Batulo Jun', 'Romance / Drama', 'Nepali', 154, '2026-11-12', 350.00, 'uploads/posters/batulo-jun.jpg', 'uploads/posters/batulo-jun.jpg', 'A Nepali romantic drama directed by Bhuwan K.C. and starring Anmol K.C., Princy Khatiwada, and Garima Panta.', 4.1, '10:30 AM, 02:00 PM, 05:30 PM, 08:45 PM', 'now_showing', 'https://www.youtube.com/watch?v=1HKKPAe-V2k'),
+    ('Ramayan', 'Epic / Fantasy / Drama', 'Hindi', 195, '2026-11-05', 450.00, 'uploads/posters/ramayan-poster.jpg', 'uploads/posters/ramayan-poster.jpg', 'A sweeping mythological epic retelling the journey of Rama, Sita, Lakshmana, and their fight against Ravana.', 4.4, '10:30 AM, 02:00 PM, 05:30 PM, 08:45 PM', 'now_showing', 'https://www.youtube.com/watch?v=1zip1rNaNYs'),
+    ('Avengers: Doomsday', 'Action / Sci-Fi / Adventure', 'English', 150, '2026-12-18', 500.00, 'uploads/posters/avengers-doomsday.jpg', 'uploads/posters/avengers-doomsday.jpg', 'Earth heroes unite against a new threat to the multiverse.', 4.0, '11:00 AM, 02:30 PM, 06:00 PM, 09:00 PM', 'coming_soon', 'https://www.youtube.com/watch?v=Wb8Tq_HD4E8'),
+    ('Dune: Part Three', 'Sci-Fi / Adventure / Drama', 'English', 165, '2026-12-18', 500.00, 'uploads/posters/dune-part-three.jpg', 'uploads/posters/dune-part-three.jpg', 'The next chapter of a sweeping science-fiction saga on Arrakis.', 4.1, '11:00 AM, 02:30 PM, 06:00 PM, 09:00 PM', 'coming_soon', 'https://www.youtube.com/watch?v=uJqaGLmZpGo'),
+    ('The Angry Birds Movie 3', 'Animation / Comedy / Family', 'English', 100, '2026-12-23', 350.00, 'uploads/posters/angry-birds-movie-3.jpg', 'uploads/posters/angry-birds-movie-3.jpg', 'Red, Chuck, and the flock return for another animated adventure.', 3.5, '11:00 AM, 02:30 PM, 06:00 PM, 09:00 PM', 'coming_soon', 'https://www.youtube.com/watch?v=FjYzudbOzlY'),
+    ('Jumanji: Open World', 'Action / Adventure / Comedy', 'English', 125, '2026-12-25', 400.00, 'uploads/posters/jumanji-open-world.jpg', 'uploads/posters/jumanji-open-world.jpg', 'A new game draws its players into an unpredictable world.', 3.6, '11:00 AM, 02:30 PM, 06:00 PM, 09:00 PM', 'coming_soon', 'https://www.youtube.com/watch?v=zhApeaHMvfs')
     ");
 }
 

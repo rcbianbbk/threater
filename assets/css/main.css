@@ -3443,6 +3443,7 @@ html[data-theme="light"] .time-chip.sold-out {
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  cursor: pointer;
   border: 1px solid rgba(255, 255, 255, 0.08) !important;
   border-radius: 16px !important;
   background: #12141c !important;
@@ -3687,6 +3688,24 @@ html[data-theme="light"] .time-chip.sold-out {
 .premium-movie-card .movie-expired-label {
   color: #9da2ae;
   font-size: 9px;
+}
+
+.premium-movie-card .movie-notify-label {
+  display: inline-flex;
+  min-height: 38px;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 8px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #c9c9d1;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
 }
 
 .wishlist-card-form {

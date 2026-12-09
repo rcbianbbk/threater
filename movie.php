@@ -46,6 +46,11 @@ if (!empty($_SESSION['user_id'])) {
 $timezone = new DateTimeZone('Asia/Kathmandu');
 $now = new DateTimeImmutable('now', $timezone);
 $today = $now->format('Y-m-d');
+$advanceOpenDate = '';
+$releaseDate = trim((string)($movie['release_date'] ?? ''));
+if ($releaseDate !== '' && theaterIsValidReleaseDate($releaseDate)) {
+    $advanceOpenDate = (new DateTimeImmutable($releaseDate, $timezone))->modify('-7 days')->format('Y-m-d');
+}
 $bookingWindow = theaterGetRollingBookingWindow($now);
 $isUpcoming = theaterMovieIsUpcoming($movie, $today);
 $isArchived = theaterMovieIsArchived($movie, $today);
@@ -66,6 +71,9 @@ $requestedDate = is_string($_GET['date'] ?? null) ? trim($_GET['date']) : '';
 $selectedDate = theaterIsValidReleaseDate($requestedDate) && isset($screeningSchedule[$requestedDate])
     ? $requestedDate
     : ($screeningDates ? $screeningDates[0]->format('Y-m-d') : $minimumDate);
+$screeningDateMax = $screeningDates
+    ? $screeningDates[count($screeningDates) - 1]->format('Y-m-d')
+    : $bookingWindow['end'];
 $allShowtimes = array_keys($screeningSchedule[$selectedDate] ?? []);
 $hasConfiguredShowtimes = $allShowtimes !== [];
 $showtimes = $allShowtimes;
@@ -149,6 +157,9 @@ include 'includes/header.php';
                 <?php if (!empty($movie['release_date'])): ?>
                     <p class="movie-details-release"><i class="fa-regular fa-calendar"></i> <?= $isUpcoming ? 'Releases' : 'Released' ?> <?= htmlspecialchars(date('F j, Y', strtotime($movie['release_date'])), ENT_QUOTES, 'UTF-8') ?></p>
                 <?php endif; ?>
+                <?php if ($isUpcoming && $advanceOpenDate !== ''): ?>
+                    <p class="movie-details-release"><i class="fa-solid fa-ticket"></i> <?= $today < $advanceOpenDate ? 'Coming Soon – Booking opens ' . htmlspecialchars(date('F j, Y', strtotime($advanceOpenDate)), ENT_QUOTES, 'UTF-8') : 'Advance booking is open now' ?></p>
+                <?php endif; ?>
                 <div class="movie-details-actions">
                     <?php if (!empty($_SESSION['user_id'])): ?>
                         <form method="post" action="wishlist_action.php">
@@ -206,7 +217,7 @@ include 'includes/header.php';
             <form class="movie-date-form" method="GET" action="movie.php">
                 <input type="hidden" name="id" value="<?= (int)$movieId ?>">
                 <label for="movieShowDate">Screening date</label>
-                <input id="movieShowDate" type="date" name="date" min="<?= htmlspecialchars($minimumDate, ENT_QUOTES, 'UTF-8') ?>" max="<?= htmlspecialchars($bookingWindow['end'], ENT_QUOTES, 'UTF-8') ?>" value="<?= htmlspecialchars($selectedDate, ENT_QUOTES, 'UTF-8') ?>" required>
+                <input id="movieShowDate" type="date" name="date" min="<?= htmlspecialchars($minimumDate, ENT_QUOTES, 'UTF-8') ?>" max="<?= htmlspecialchars($screeningDateMax, ENT_QUOTES, 'UTF-8') ?>" value="<?= htmlspecialchars($selectedDate, ENT_QUOTES, 'UTF-8') ?>" required>
                 <button class="btn btn-outline" type="submit"><i class="fa-solid fa-calendar-check"></i> Check date</button>
             </form>
 

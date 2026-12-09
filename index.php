@@ -24,10 +24,10 @@ $active_schedule_stmt = $conn->prepare("SELECT show_id, movie_id, show_date,
         TIME_FORMAT(show_time, '%H:%i') AS show_time, ticket_price, screen_name, seat_layout,
         advance_booking_enabled, booking_open_date, booking_close_date
     FROM shows
-    WHERE show_date BETWEEN ? AND ?
+    WHERE show_date >= ?
       AND LOWER(TRIM(COALESCE(status, ''))) IN ('active', 'scheduled')
     ORDER BY show_date, show_time");
-$active_schedule_stmt->bind_param('ss', $booking_window_start, $booking_window_end);
+$active_schedule_stmt->bind_param('s', $booking_window_start);
 $active_schedule_stmt->execute();
 $active_schedule_result = $active_schedule_stmt->get_result();
 while ($schedule_row = $active_schedule_result->fetch_assoc()) {
@@ -294,6 +294,13 @@ $featured_movie = $movie_sections['coming_soon'][0]
     ?? $movie_sections['now_showing'][0]
     ?? null;
 $featured_is_coming_soon = $featured_movie && $featured_movie['_display_group'] === 'coming_soon';
+$featured_prebook_enabled = $featured_is_coming_soon
+    && isset($advance_schedule_movie_ids[(int)$featured_movie['id']])
+    && !empty($featured_movie['release_date']);
+if ($featured_prebook_enabled) {
+    $featured_release = new DateTimeImmutable((string)$featured_movie['release_date'], $theater_timezone);
+    $featured_prebook_enabled = $theater_today >= $featured_release->modify('-7 days')->format('Y-m-d');
+}
 $featured_trailer_url = trim((string)($featured_movie['trailer_url'] ?? ''));
 $featured_trailer_video_id = theaterYouTubeVideoId($featured_trailer_url);
 $featured_rating = isset($featured_movie['display_rating']) && $featured_movie['display_rating'] !== null
@@ -385,9 +392,21 @@ $featured_poster = $featured_movie
                 
                 <div class="hero-ctas" style="display: flex; flex-wrap: wrap; gap: 14px; align-items: center;">
                     <a href="movie.php?id=<?= (int)$featured_movie['id'] ?>" class="btn btn-outline btn-lg"><i class="fa-solid fa-circle-info"></i> Movie details</a>
-                    <a href="book.php?movie_id=<?= (int)$featured_movie['id'] ?>&amp;embed=1" class="btn btn-accent btn-lg" data-index-booking data-movie-title="<?= htmlspecialchars($featured_movie['title'], ENT_QUOTES, 'UTF-8') ?>" aria-label="Book now for <?= htmlspecialchars($featured_movie['title'], ENT_QUOTES, 'UTF-8') ?>" style="background: #e50914; color: #fff; border: none; padding: 12px 24px; border-radius: 8px; font-weight: 700; text-decoration: none;">
-                        <i class="fa-solid fa-ticket"></i> BOOK NOW
-                    </a>
+                    <?php if ($featured_is_coming_soon): ?>
+                        <?php if ($featured_prebook_enabled): ?>
+                            <a href="book.php?movie_id=<?= (int)$featured_movie['id'] ?>&amp;embed=1&amp;mode=preorder" class="btn btn-accent btn-lg" data-index-booking data-movie-title="<?= htmlspecialchars($featured_movie['title'], ENT_QUOTES, 'UTF-8') ?>" aria-label="Pre-book <?= htmlspecialchars($featured_movie['title'], ENT_QUOTES, 'UTF-8') ?>" style="background: #e50914; color: #fff; border: none; padding: 12px 24px; border-radius: 8px; font-weight: 700; text-decoration: none;">
+                                <i class="fa-solid fa-ticket"></i> PRE-BOOK
+                            </a>
+                        <?php else: ?>
+                            <span class="movie-notify-label" role="status"><i class="fa-regular fa-clock"></i> COMING SOON</span>
+                        <?php endif; ?>
+                    <?php elseif (!empty($featured_movie['_starting_price'])): ?>
+                        <a href="book.php?movie_id=<?= (int)$featured_movie['id'] ?>&amp;embed=1" class="btn btn-accent btn-lg" data-index-booking data-movie-title="<?= htmlspecialchars($featured_movie['title'], ENT_QUOTES, 'UTF-8') ?>" aria-label="Book tickets for <?= htmlspecialchars($featured_movie['title'], ENT_QUOTES, 'UTF-8') ?>" style="background: #e50914; color: #fff; border: none; padding: 12px 24px; border-radius: 8px; font-weight: 700; text-decoration: none;">
+                            <i class="fa-solid fa-ticket"></i> BOOK TICKETS
+                        </a>
+                    <?php else: ?>
+                        <span class="movie-notify-label" role="status">Schedule pending</span>
+                    <?php endif; ?>
                     <?php if ($featured_trailer_video_id !== ''): ?>
                         <button type="button" data-trailer-title="<?= htmlspecialchars($featured_movie['title'], ENT_QUOTES, 'UTF-8') ?>" data-trailer-url="<?= htmlspecialchars($featured_trailer_url, ENT_QUOTES, 'UTF-8') ?>" class="btn btn-outline btn-lg" style="backdrop-filter: blur(10px); background: rgba(255,255,255,0.08); color: #fff; border: 1px solid rgba(255,255,255,0.2); padding: 12px 24px; border-radius: 8px; cursor: pointer;">
                             <i class="fa-solid fa-play" style="color: #e50914;"></i> Watch Trailer
@@ -526,10 +545,17 @@ $featured_poster = $featured_movie
                             if (strlen($movie_description) > 160) {
                                 $movie_description = substr($movie_description, 0, 157) . '...';
                             }
+                            $prebook_enabled = $is_coming_soon
+                                && isset($advance_schedule_movie_ids[(int)$m['id']])
+                                && !empty($m['release_date']);
+                            if ($prebook_enabled) {
+                                $release = new DateTimeImmutable((string)$m['release_date'], $theater_timezone);
+                                $prebook_enabled = $theater_today >= $release->modify('-7 days')->format('Y-m-d');
+                            }
                         ?>
-                            <article class="movie-card premium-movie-card" data-movie-id="<?= (int)$m['id'] ?>" data-title="<?= htmlspecialchars(mb_strtolower((string)$m['title'], 'UTF-8'), ENT_QUOTES, 'UTF-8') ?>" data-genre="<?= htmlspecialchars(mb_strtolower((string)$m['genre'], 'UTF-8'), ENT_QUOTES, 'UTF-8') ?>" data-language="<?= htmlspecialchars(mb_strtolower($movie_language, 'UTF-8'), ENT_QUOTES, 'UTF-8') ?>" data-rating="<?= $rating === null ? '' : number_format($rating, 1, '.', '') ?>" data-year="<?= htmlspecialchars($movie_year, ENT_QUOTES, 'UTF-8') ?>" data-status="<?= $movie_status_filter ?>" data-popularity="<?= (int)$m['booking_count'] ?>" data-added="<?= htmlspecialchars((string)($m['created_at'] ?? ''), ENT_QUOTES, 'UTF-8') ?>">
+                            <article class="movie-card premium-movie-card" role="link" tabindex="0" data-detail-url="movie.php?id=<?= (int)$m['id'] ?>" onclick="if (!event.target.closest('a,button,form,input')) window.location.href=this.dataset.detailUrl;" onkeydown="if ((event.key==='Enter'||event.key===' ') && event.target===this) { event.preventDefault(); window.location.href=this.dataset.detailUrl; }" data-movie-id="<?= (int)$m['id'] ?>" data-title="<?= htmlspecialchars(mb_strtolower((string)$m['title'], 'UTF-8'), ENT_QUOTES, 'UTF-8') ?>" data-genre="<?= htmlspecialchars(mb_strtolower((string)$m['genre'], 'UTF-8'), ENT_QUOTES, 'UTF-8') ?>" data-language="<?= htmlspecialchars(mb_strtolower($movie_language, 'UTF-8'), ENT_QUOTES, 'UTF-8') ?>" data-rating="<?= $rating === null ? '' : number_format($rating, 1, '.', '') ?>" data-year="<?= htmlspecialchars($movie_year, ENT_QUOTES, 'UTF-8') ?>" data-status="<?= $movie_status_filter ?>" data-popularity="<?= (int)$m['booking_count'] ?>" data-added="<?= htmlspecialchars((string)($m['created_at'] ?? ''), ENT_QUOTES, 'UTF-8') ?>">
                                 <div class="movie-poster-wrap">
-                                    <img class="movie-poster-image" src="<?= htmlspecialchars($poster, ENT_QUOTES, 'UTF-8') ?>" alt="<?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>" loading="lazy" onerror="this.onerror=null;this.src='assets/images/movie-poster-placeholder.svg'">
+                                    <img class="movie-poster-image" src="<?= htmlspecialchars($poster, ENT_QUOTES, 'UTF-8') ?>" alt="<?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>" width="600" height="900" loading="lazy" decoding="async" onerror="this.onerror=null;this.src='assets/images/movie-poster-placeholder.svg'">
                                     <div style="position:absolute; top:12px; left:12px; right:12px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
                                         <span class="movie-status-badge <?= $is_coming_soon ? 'coming-soon' : '' ?>" style="background:<?= $is_coming_soon ? 'rgba(245,158,11,0.95)' : 'rgba(229,9,20,0.9)' ?>; color:#fff; padding:4px 10px; font-size:10px; font-weight:bold; border-radius:4px;">
                                             <?= $is_coming_soon ? 'COMING SOON' : 'NOW SHOWING' ?>
@@ -573,9 +599,21 @@ $featured_poster = $featured_movie
                                             <a href="rate_movie.php?movie_id=<?= (int)$m['id'] ?>" onclick="return handleProtected(event, this.href)" class="movie-review-link" aria-label="Rate <?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>">
                                                 <i class="fa-regular fa-star"></i> Rate
                                             </a>
-                                            <a class="movie-book-button" href="book.php?movie_id=<?= (int)$m['id'] ?>&amp;embed=1" data-index-booking data-movie-title="<?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>" aria-label="Book now for <?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>">
-                                                <i class="fa-solid fa-ticket"></i> BOOK NOW
-                                            </a>
+                                            <?php if ($is_coming_soon): ?>
+                                                <?php if ($prebook_enabled): ?>
+                                                    <a class="movie-book-button" href="book.php?movie_id=<?= (int)$m['id'] ?>&amp;embed=1&amp;mode=preorder" data-index-booking data-movie-title="<?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>" aria-label="Pre-book <?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>">
+                                                        <i class="fa-solid fa-ticket"></i> PRE-BOOK
+                                                    </a>
+                                                <?php else: ?>
+                                                    <span class="movie-notify-label" role="status"><i class="fa-regular fa-clock"></i> Coming Soon</span>
+                                                <?php endif; ?>
+                                            <?php elseif ($m['_starting_price'] !== null): ?>
+                                                <a class="movie-book-button" href="book.php?movie_id=<?= (int)$m['id'] ?>&amp;embed=1" data-index-booking data-movie-title="<?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>" aria-label="Book tickets for <?= htmlspecialchars($m['title'], ENT_QUOTES, 'UTF-8') ?>">
+                                                    <i class="fa-solid fa-ticket"></i> BOOK TICKETS
+                                                </a>
+                                            <?php else: ?>
+                                                <span class="movie-notify-label" role="status">Schedule pending</span>
+                                            <?php endif; ?>
                                         </div>
                                         <?php if ($rating_user_id > 0): ?>
                                             <form class="wishlist-card-form" method="post" action="wishlist_action.php">

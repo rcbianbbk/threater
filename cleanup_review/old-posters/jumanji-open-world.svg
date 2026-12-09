@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="900" viewBox="0 0 600 900">
+  <defs>
+    <linearGradient id="bg" x2="0" y2="1"><stop stop-color="#0d4f62"/><stop offset=".55" stop-color="#17232f"/><stop offset="1" stop-color="#071016"/></linearGradient>
+    <radialGradient id="portal"><stop stop-color="#f7d67a"/><stop offset=".45" stop-color="#1fd1b5"/><stop offset="1" stop-color="#0a5e69" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect width="600" height="900" fill="url(#bg)"/>
+  <circle cx="300" cy="350" r="260" fill="url(#portal)" opacity=".95"/>
+  <circle cx="300" cy="350" r="210" fill="none" stroke="#d8ad57" stroke-width="16"/>
+  <circle cx="300" cy="350" r="170" fill="none" stroke="#e5c87e" stroke-width="3" stroke-dasharray="12 10"/>
+  <path d="M300 120l25 120 116-50-82 94 130 33-134 17 74 112-111-75-18 143-18-143-111 75 74-112-134-17 130-33-82-94 116 50z" fill="#0a1b22" opacity=".82"/>
+  <text x="300" y="730" fill="#fff" font-family="Georgia, serif" font-size="72" text-anchor="middle" font-weight="700">JUMANJI</text>
+  <text x="300" y="792" fill="#f1c76a" font-family="Arial, sans-serif" font-size="34" text-anchor="middle" letter-spacing="8">OPEN WORLD</text>
+</svg>

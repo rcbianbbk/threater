@@ -39,6 +39,10 @@ $booking_window = theaterGetRollingBookingWindow($theater_now);
 $is_upcoming = theaterMovieIsUpcoming($movie, $today);
 $is_archived = theaterMovieIsArchived($movie, $today);
 $release_date = trim((string)($movie['release_date'] ?? ''));
+$advance_open_date = '';
+if ($release_date !== '' && theaterIsValidReleaseDate($release_date)) {
+    $advance_open_date = (new DateTimeImmutable($release_date, $theater_timezone))->modify('-7 days')->format('Y-m-d');
+}
 $minimum_show_date = $today;
 $screening_schedule = theaterGetMovieScreeningSchedule(
     $conn,
@@ -59,9 +63,11 @@ if (!$screening_schedule) {
     <main class="container" style="min-height:55vh;display:grid;place-items:center;padding-top:40px;padding-bottom:40px;">
         <section class="glass-card" style="width:min(100%,620px);padding:30px;text-align:center;">
             <i class="fa-regular fa-clock" style="font-size:38px;color:#fbbf24;margin-bottom:15px;"></i>
-            <h1 style="font-size:24px;margin-bottom:10px;"><?= $next_advance_show ? 'Booking opens when the show enters the 7-day window' : ($is_upcoming ? 'Advance booking is not available yet' : 'No confirmed showtimes yet') ?></h1>
+            <h1 style="font-size:24px;margin-bottom:10px;"><?= $is_upcoming && $advance_open_date !== '' && $today < $advance_open_date ? 'Coming Soon – Booking Opens Soon' : ($next_advance_show ? 'Booking opens when the show enters the 7-day window' : ($is_upcoming ? 'Advance booking is not available yet' : 'No confirmed showtimes yet')) ?></h1>
             <p style="color:var(--text-muted);line-height:1.6;margin-bottom:20px;">
-                <?php if ($next_advance_show): ?>
+                <?php if ($is_upcoming && $advance_open_date !== '' && $today < $advance_open_date): ?>
+                    Release date: <?= htmlspecialchars(date('M j, Y', strtotime($release_date)), ENT_QUOTES, 'UTF-8') ?>. Pre-booking opens on <?= htmlspecialchars(date('M j, Y', strtotime($advance_open_date)), ENT_QUOTES, 'UTF-8') ?>, exactly 7 days before release.
+                <?php elseif ($next_advance_show): ?>
                     A real show is scheduled for <?= htmlspecialchars((string)$next_advance_show['show_date'], ENT_QUOTES, 'UTF-8') ?>. Booking is limited to today through <?= htmlspecialchars($booking_window['end'], ENT_QUOTES, 'UTF-8') ?> in Nepal time<?= !empty($next_advance_show['booking_open_date']) && $next_advance_show['booking_open_date'] > $today ? '; configured sales open on ' . htmlspecialchars((string)$next_advance_show['booking_open_date'], ENT_QUOTES, 'UTF-8') : '' ?>.
                 <?php else: ?>
                     There are no active, published show records for <?= htmlspecialchars($movie['title'], ENT_QUOTES, 'UTF-8') ?>. A cinema administrator must configure the real date, hall, seat layout and ticket price before booking opens.
@@ -342,7 +348,6 @@ if (isset($_POST['confirm_booking']) && !$invalid_submitted_showtime && !$invali
             $transactionNow = new DateTimeImmutable('now', $theater_timezone);
             $transactionToday = $transactionNow->format('Y-m-d');
             if ($selected_show_date < $transactionToday
-                || $selected_show_date > theaterGetRollingBookingWindow($transactionNow)['end']
                 || ($selected_show_date === $transactionToday
                     && theaterShowtimeHasPassed($selected_showtime, $transactionNow) === true)) {
                 throw new DomainException('That showtime has already started or passed. Choose a future screening.');

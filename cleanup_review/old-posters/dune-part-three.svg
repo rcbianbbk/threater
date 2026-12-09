@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="900" viewBox="0 0 600 900">
+  <defs>
+    <linearGradient id="sand" x2="0" y2="1"><stop stop-color="#d8b27a"/><stop offset=".65" stop-color="#9e6640"/><stop offset="1" stop-color="#3d241c"/></linearGradient>
+  </defs>
+  <rect width="600" height="900" fill="#17151a"/>
+  <circle cx="300" cy="270" r="160" fill="#e5d0a2" opacity=".9"/>
+  <path d="M0 610Q150 490 300 610t300 0v290H0z" fill="url(#sand)"/>
+  <path d="M0 690Q150 590 300 690t300 0v210H0z" fill="#6f4430" opacity=".9"/>
+  <path d="M300 410l32 180-32 118-32-118z" fill="#1a1719"/>
+  <path d="M268 590l32-46 32 46-32 118z" fill="#0d0d10"/>
+  <text x="300" y="730" fill="#efe4c6" font-family="Georgia, serif" font-size="92" text-anchor="middle" letter-spacing="10">DUNE</text>
+  <text x="300" y="792" fill="#d6b978" font-family="Arial, sans-serif" font-size="34" text-anchor="middle" letter-spacing="14">PART THREE</text>
+</svg>
