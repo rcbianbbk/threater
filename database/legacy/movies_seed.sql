@@ -1,4 +1,4 @@
--- Run this in phpMyAdmin after selecting the application's database.
+-- Legacy movie seeding script. Run only after reviewing the target database.
 -- The guarded DDL also supports the older project schema.
 SET @movie_seed_ddl = IF(
     (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS

@@ -1,4 +1,4 @@
--- Optional manual upgrade for the admin dashboard additions.
+-- Optional manual upgrade for the admin dashboard additions; db.php also applies these migrations automatically.
 -- db.php also applies these migrations automatically during application startup.
 
 SET @username_column_ddl = IF(
