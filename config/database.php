@@ -29,6 +29,52 @@ try {
     </div>");
 }
 
+function theaterIsLostDatabaseConnection(mysqli_sql_exception $exception) {
+    return in_array((int)$exception->getCode(), [2006, 2013, 2055], true);
+}
+
+function theaterReconnectDatabase(&$conn, $host, $user, $pass, $db, $port) {
+    if ($conn instanceof mysqli) {
+        $conn->close();
+    }
+
+    try {
+        $conn = new mysqli($host, $user, $pass, $db, $port);
+        $conn->set_charset('utf8mb4');
+    } catch (mysqli_sql_exception $exception) {
+        error_log('Database reconnection failed: ' . $exception->getMessage());
+        throw $exception;
+    }
+}
+
+function theaterEnsureDatabaseConnection(&$conn, $host, $user, $pass, $db, $port) {
+    try {
+        if ($conn->ping()) {
+            return;
+        }
+    } catch (mysqli_sql_exception $exception) {
+        if (!theaterIsLostDatabaseConnection($exception)) {
+            throw $exception;
+        }
+    }
+
+    theaterReconnectDatabase($conn, $host, $user, $pass, $db, $port);
+}
+
+function theaterQueryWithReconnect(&$conn, $query, $host, $user, $pass, $db, $port) {
+    try {
+        return $conn->query($query);
+    } catch (mysqli_sql_exception $exception) {
+        if (!theaterIsLostDatabaseConnection($exception)) {
+            throw $exception;
+        }
+
+        error_log('Database connection lost during idempotent user normalization; reconnecting: ' . $exception->getMessage());
+        theaterReconnectDatabase($conn, $host, $user, $pass, $db, $port);
+        return $conn->query($query);
+    }
+}
+
 // Helper function to check if column exists
 function columnExists($conn, $table, $column) {
     if (!preg_match('/^[A-Za-z0-9_]+$/', (string)$table)) {
@@ -1070,17 +1116,18 @@ if ($username_index && $username_index->num_rows === 0) {
     }
     $conn->query("ALTER TABLE users ADD UNIQUE INDEX uq_users_username (username)");
 }
-$conn->query("UPDATE users SET account_status = 'active' WHERE account_status IS NULL OR TRIM(account_status) = ''");
-$conn->query("UPDATE users SET account_status = LOWER(TRIM(account_status)) WHERE LOWER(TRIM(account_status)) IN ('active', 'suspended')");
-$conn->query("UPDATE users SET account_status = 'active' WHERE LOWER(TRIM(account_status)) NOT IN ('active', 'suspended')");
-$conn->query("UPDATE users SET role = LOWER(TRIM(role)) WHERE LOWER(TRIM(role)) IN ('member', 'admin')");
-$conn->query("UPDATE users SET role = 'member' WHERE role IS NULL OR TRIM(role) = '' OR LOWER(TRIM(role)) NOT IN ('member', 'admin')");
+theaterEnsureDatabaseConnection($conn, $host, $user, $pass, $db, $port);
+theaterQueryWithReconnect($conn, "UPDATE users SET account_status = 'active' WHERE account_status IS NULL OR TRIM(account_status) = ''", $host, $user, $pass, $db, $port);
+theaterQueryWithReconnect($conn, "UPDATE users SET account_status = LOWER(TRIM(account_status)) WHERE LOWER(TRIM(account_status)) IN ('active', 'suspended') AND BINARY account_status <> BINARY LOWER(TRIM(account_status))", $host, $user, $pass, $db, $port);
+theaterQueryWithReconnect($conn, "UPDATE users SET account_status = 'active' WHERE LOWER(TRIM(account_status)) NOT IN ('active', 'suspended')", $host, $user, $pass, $db, $port);
+theaterQueryWithReconnect($conn, "UPDATE users SET role = LOWER(TRIM(role)) WHERE LOWER(TRIM(role)) IN ('member', 'admin') AND BINARY role <> BINARY LOWER(TRIM(role))", $host, $user, $pass, $db, $port);
+theaterQueryWithReconnect($conn, "UPDATE users SET role = 'member' WHERE role IS NULL OR TRIM(role) = '' OR LOWER(TRIM(role)) NOT IN ('member', 'admin')", $host, $user, $pass, $db, $port);
 if (columnExists($conn, 'users', 'is_admin')) {
-    $conn->query("UPDATE users SET role = 'admin' WHERE is_admin = 1");
+    theaterQueryWithReconnect($conn, "UPDATE users SET role = 'admin' WHERE is_admin = 1", $host, $user, $pass, $db, $port);
 }
 $admin_users_table = $conn->query("SHOW TABLES LIKE 'admins'");
 if ($admin_users_table && $admin_users_table->num_rows > 0 && columnExists($conn, 'admins', 'user_id')) {
-    $conn->query("UPDATE users u JOIN admins a ON a.user_id = u.id SET u.role = 'admin' WHERE a.user_id IS NOT NULL");
+    theaterQueryWithReconnect($conn, "UPDATE users u JOIN admins a ON a.user_id = u.id SET u.role = 'admin' WHERE a.user_id IS NOT NULL", $host, $user, $pass, $db, $port);
 }
 
 $conn->query("CREATE TABLE IF NOT EXISTS reports (

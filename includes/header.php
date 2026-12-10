@@ -128,7 +128,7 @@ $is_embedded_booking = $current_script === 'book.php' && ($_GET['embed'] ?? '') 
     <!-- FontAwesome Icons -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/all.min.css">
     <!-- Global CSS -->
-    <link rel="stylesheet" href="assets/css/main.css">
+    <link rel="stylesheet" href="assets/css/main.css?v=<?= (int)filemtime(__DIR__ . '/../assets/css/main.css') ?>">
     <?php if(isset($extra_css)) echo $extra_css; ?>
     <?php if ($is_embedded_booking): ?>
         <style>
