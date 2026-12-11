@@ -1,4 +1,9 @@
 <?php
+ini_set('display_errors', '0');
+ini_set('display_startup_errors', '0');
+ini_set('log_errors', '1');
+error_reporting(E_ALL);
+
 $page_title = "Cine-Hub";
 include 'db.php';
 date_default_timezone_set('Asia/Kathmandu');
@@ -7,6 +12,7 @@ date_default_timezone_set('Asia/Kathmandu');
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
+
 theaterRequireActiveUser($conn);
 include 'includes/header.php';
 

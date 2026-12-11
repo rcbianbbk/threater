@@ -17,24 +17,13 @@ function conciergeMovieContext() {
         return '';
     }
 
-    $host = getenv('DB_HOST') ?: '127.0.0.1';
-    $user = getenv('DB_USER') ?: 'root';
-    $pass = getenv('DB_PASS') ?: '';
-    $database = getenv('DB_NAME') ?: 'theater_app';
-    $port = filter_var(getenv('DB_PORT') ?: '3306', FILTER_VALIDATE_INT, [
-        'options' => ['min_range' => 1, 'max_range' => 65535],
-    ]);
-    if ($port === false) {
-        error_log('Concierge movie context unavailable: DB_PORT is invalid.');
+    global $conn;
+    if (!($conn instanceof mysqli)) {
         return '';
     }
 
-    $connection = null;
     try {
-        mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
-        $connection = new mysqli($host, $user, $pass, $database, $port);
-        $connection->set_charset('utf8mb4');
-        $result = $connection->query(
+        $result = $conn->query(
             "SELECT m.title, m.genre, m.description, m.trailer_url, m.status, m.release_date, m.price, m.show_times,
                     r.average_rating AS rating, COALESCE(r.rating_count, 0) AS rating_count,
                     COALESCE(b.booking_count, 0) AS booking_count
@@ -137,12 +126,8 @@ function conciergeMovieContext() {
             $line = '- ' . $title . ' (' . $label . $release . $genre . $plot . $rating . $popularity . $trailer . $schedule . $price . ')';
             $movieLines[] = $line;
         }
-        $connection->close();
         return $movieLines ? implode("\n", $movieLines) : '';
     } catch (Throwable $exception) {
-        if ($connection instanceof mysqli) {
-            $connection->close();
-        }
         error_log('Concierge movie context unavailable: ' . $exception->getMessage());
         return '';
     }
@@ -303,35 +288,33 @@ if ($latestQuestion === '') {
     conciergeRespond(400, ['reply' => 'Please enter a message. / कृपया सन्देश लेख्नुहोस्।']);
 }
 
+if (!defined('THEATER_DATABASE_ERRORS_AS_EXCEPTIONS')) {
+    define('THEATER_DATABASE_ERRORS_AS_EXCEPTIONS', true);
+}
+try {
+    require_once __DIR__ . '/db.php';
+} catch (Throwable $exception) {
+    error_log('Concierge database unavailable: ' . $exception->getMessage());
+    $conn = null;
+}
+
 $movieContext = conciergeMovieContext();
 $fallback = conciergeFallback($latestQuestion, $movieContext);
 if ($authenticatedUserId > 0
     && preg_match('/booking history|my bookings|booking status|where.*tickets|मेरो टिकट|मेरो बुकिङ/u', function_exists('mb_strtolower') ? mb_strtolower($latestQuestion, 'UTF-8') : strtolower($latestQuestion))) {
-    $host = getenv('DB_HOST') ?: '127.0.0.1';
-    $user = getenv('DB_USER') ?: 'root';
-    $pass = getenv('DB_PASS') ?: '';
-    $database = getenv('DB_NAME') ?: 'theater_app';
-    $port = filter_var(getenv('DB_PORT') ?: '3306', FILTER_VALIDATE_INT, [
-        'options' => ['min_range' => 1, 'max_range' => 65535],
-    ]);
-    if ($port === false) {
-        error_log('Concierge customer bookings unavailable: DB_PORT is invalid.');
+    if (!($conn instanceof mysqli)) {
         conciergeRespond(200, ['reply' => 'Your booking history is temporarily unavailable. Please open My Bookings while signed in.', 'source' => 'fallback']);
     }
     try {
-        mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
-        $bookingConnection = new mysqli($host, $user, $pass, $database, $port);
-        $bookingConnection->set_charset('utf8mb4');
-        $accountStmt = $bookingConnection->prepare('SELECT account_status FROM users WHERE id = ? LIMIT 1');
+        $accountStmt = $conn->prepare('SELECT account_status FROM users WHERE id = ? LIMIT 1');
         $accountStmt->bind_param('i', $authenticatedUserId);
         $accountStmt->execute();
         $account = $accountStmt->get_result()->fetch_assoc();
         $accountStmt->close();
         if (!$account || strtolower(trim((string)$account['account_status'])) !== 'active') {
-            $bookingConnection->close();
             conciergeRespond(401, ['reply' => 'Sign in with an active customer account to view bookings. / बुकिङ हेर्न सक्रिय ग्राहक खाताबाट लगइन गर्नुहोस्।', 'source' => 'fallback']);
         }
-        $bookingStmt = $bookingConnection->prepare(
+        $bookingStmt = $conn->prepare(
             "SELECT b.id, m.title, b.show_date, b.show_time, b.seat_number, b.status, b.payment_status
              FROM bookings b
              LEFT JOIN movies m ON m.id = b.movie_id
@@ -343,7 +326,6 @@ if ($authenticatedUserId > 0
         $bookingStmt->execute();
         $bookingRows = $bookingStmt->get_result()->fetch_all(MYSQLI_ASSOC);
         $bookingStmt->close();
-        $bookingConnection->close();
         if (!$bookingRows) {
             conciergeRespond(200, ['reply' => 'You have no bookings on this account yet. / यस खातामा हाल कुनै बुकिङ छैन।', 'source' => 'database']);
         }

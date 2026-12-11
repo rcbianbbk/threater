@@ -37,15 +37,36 @@ function passwordResetSmtpCommand($socket, $command, $expectedStatus) {
 }
 
 function passwordResetSendSmtp($recipient, $resetUrl) {
-    $host = trim((string)(getenv('SMTP_HOST') ?: ''));
-    $port = filter_var(getenv('SMTP_PORT') ?: '587', FILTER_VALIDATE_INT, [
+    $localConfig = [];
+    $localConfigPath = __DIR__ . '/../config/database.local.php';
+    if (is_file($localConfigPath)) {
+        $loadedConfig = require $localConfigPath;
+        if (!is_array($loadedConfig)) {
+            throw new RuntimeException('config/database.local.php must return an array.');
+        }
+        $localConfig = $loadedConfig;
+    }
+
+    $setting = static function ($environmentKey, $configKey, $default = null) use ($localConfig) {
+        $environmentValue = getenv($environmentKey);
+        if ($environmentValue !== false && trim((string)$environmentValue) !== '') {
+            return trim((string)$environmentValue);
+        }
+        return $localConfig[$configKey] ?? $default;
+    };
+
+    $host = trim((string)$setting('SMTP_HOST', 'smtp_host', ''));
+    $port = filter_var($setting('SMTP_PORT', 'smtp_port', '587'), FILTER_VALIDATE_INT, [
         'options' => ['min_range' => 1, 'max_range' => 65535],
     ]);
-    $encryption = strtolower(trim((string)(getenv('SMTP_ENCRYPTION') ?: 'tls')));
-    $username = trim((string)(getenv('SMTP_USERNAME') ?: ''));
-    $password = (string)(getenv('SMTP_PASSWORD') ?: '');
-    $fromEmail = trim((string)(getenv('SMTP_FROM_EMAIL') ?: $username));
-    $fromName = trim((string)(getenv('SMTP_FROM_NAME') ?: 'Cinema World'));
+    $encryption = strtolower(trim((string)$setting('SMTP_ENCRYPTION', 'smtp_encryption', 'tls')));
+    $username = trim((string)$setting('SMTP_USERNAME', 'smtp_username', ''));
+    $password = (string)$setting('SMTP_PASSWORD', 'smtp_password', '');
+    $fromEmail = trim((string)$setting('SMTP_FROM_EMAIL', 'smtp_from_email', ''));
+    if ($fromEmail === '') {
+        $fromEmail = $username;
+    }
+    $fromName = trim((string)$setting('SMTP_FROM_NAME', 'smtp_from_name', 'Cinema World'));
 
     $resetUrlParts = is_string($resetUrl) ? parse_url($resetUrl) : false;
     if ($host === '' || $port === false

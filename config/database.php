@@ -4,12 +4,36 @@ require_once THEATER_APP_ROOT . '/includes/session.php';
 theaterConfigureSession();
 
 // Local XAMPP defaults can be overridden with DB_HOST, DB_PORT, DB_NAME,
-// DB_USER, and DB_PASS in production.
-$host = getenv('DB_HOST') ?: '127.0.0.1';
-$user = getenv('DB_USER') ?: 'root';
-$pass = getenv('DB_PASS') ?: '';
-$db   = getenv('DB_NAME') ?: 'theater_app';
-$port = filter_var(getenv('DB_PORT') ?: '3306', FILTER_VALIDATE_INT, [
+// DB_USER, and DB_PASS in production. Keep production credentials outside Git.
+$localConfig = [];
+$localConfigPath = __DIR__ . '/database.local.php';
+if (is_file($localConfigPath)) {
+    $loadedConfig = require $localConfigPath;
+    if (!is_array($loadedConfig)) {
+        throw new RuntimeException('config/database.local.php must return an array.');
+    }
+    $localConfig = $loadedConfig;
+}
+
+$requestHost = (string)($_SERVER['HTTP_HOST'] ?? $_SERVER['SERVER_NAME'] ?? '');
+$parsedRequestHost = parse_url('http://' . $requestHost, PHP_URL_HOST);
+$isLocalRequest = in_array(strtolower((string)$parsedRequestHost), ['localhost', '127.0.0.1', '::1'], true);
+$setting = static function ($environmentKey, $configKey, $localDefault = null) use ($localConfig, $isLocalRequest) {
+    $environmentValue = getenv($environmentKey);
+    if ($environmentValue !== false && trim((string)$environmentValue) !== '') {
+        return trim((string)$environmentValue);
+    }
+    if (array_key_exists($configKey, $localConfig)) {
+        return $localConfig[$configKey];
+    }
+    return $isLocalRequest ? $localDefault : null;
+};
+
+$host = $setting('DB_HOST', 'host', '127.0.0.1');
+$user = $setting('DB_USER', 'username', 'root');
+$pass = $setting('DB_PASS', 'password', '');
+$db = $setting('DB_NAME', 'database', 'theater_app');
+$port = filter_var($setting('DB_PORT', 'port', '3306') ?? '3306', FILTER_VALIDATE_INT, [
     'options' => ['min_range' => 1, 'max_range' => 65535],
 ]);
 
@@ -17,11 +41,40 @@ if ($port === false) {
     throw new RuntimeException('DB_PORT must be a valid TCP port.');
 }
 
+if (!$isLocalRequest && (trim((string)$host) === '' || trim((string)$user) === ''
+    || trim((string)$pass) === '' || trim((string)$db) === '')) {
+    error_log('Database configuration is incomplete. Set DB_HOST, DB_NAME, DB_USER, and DB_PASS.');
+    if (defined('THEATER_DATABASE_ERRORS_AS_EXCEPTIONS')) {
+        throw new RuntimeException('Database configuration is incomplete.');
+    }
+    http_response_code(500);
+    die("<div style='font-family:sans-serif; background:#0b0f19; color:#f87171; padding:30px; text-align:center; min-height:100vh;'>
+        <h2>Database Configuration Required</h2>
+        <p>Set DB_HOST, DB_NAME, DB_USER, and DB_PASS using the hosting environment or config/database.local.php.</p>
+    </div>");
+}
+
+if (!class_exists('mysqli')) {
+    error_log('Database connection failed: the MySQLi PHP extension is unavailable.');
+    if (defined('THEATER_DATABASE_ERRORS_AS_EXCEPTIONS')) {
+        throw new RuntimeException('The MySQLi PHP extension is unavailable.');
+    }
+    http_response_code(500);
+    die("<div style='font-family:sans-serif; background:#0b0f19; color:#f87171; padding:30px; text-align:center; min-height:100vh;'>
+        <h2>Database Connection Error</h2>
+        <p>The MySQLi PHP extension is not enabled by the hosting provider.</p>
+    </div>");
+}
+
 try {
+    mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
     $conn = new mysqli($host, $user, $pass, $db, $port);
     $conn->set_charset('utf8mb4');
-} catch (mysqli_sql_exception $exception) {
+} catch (Throwable $exception) {
     error_log('Database connection failed: ' . $exception->getMessage());
+    if (defined('THEATER_DATABASE_ERRORS_AS_EXCEPTIONS')) {
+        throw new RuntimeException('Database connection failed.', 0, $exception);
+    }
     http_response_code(500);
     die("<div style='font-family:sans-serif; background:#0b0f19; color:#f87171; padding:30px; text-align:center; min-height:100vh;'>
         <h2>Database Connection Error</h2>
